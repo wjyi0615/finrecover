@@ -259,3 +259,13 @@ def test_publish_failure_cleans_temporary_file(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         create_config(tmp_path / "config.yaml")
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("error_type", [IndexError, AttributeError, RuntimeError])
+def test_non_constructor_program_errors_propagate(monkeypatch, error_type):
+    def fail(*args, **kwargs):
+        raise error_type("program defect")
+
+    monkeypatch.setattr(yaml, "parse", fail)
+    with pytest.raises(error_type, match="program defect"):
+        parse_config(TEMPLATE)

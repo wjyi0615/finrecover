@@ -92,6 +92,28 @@ class ConfigLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
+def construct_checked_scalar(loader: ConfigLoader, node: ScalarNode):
+    # Catch only documented/reproduced failures inside PyYAML's scalar constructors.
+    constructor, errors = SCALAR_CONSTRUCTORS[node.tag]
+    try:
+        return constructor(loader, node)
+    except errors:
+        raise ConfigError(["Invalid or unsupported YAML."]) from None
+
+
+SCALAR_CONSTRUCTORS = {
+    "tag:yaml.org,2002:int": (yaml.SafeLoader.construct_yaml_int, (ValueError, IndexError)),
+    "tag:yaml.org,2002:float": (yaml.SafeLoader.construct_yaml_float, (ValueError, IndexError)),
+    "tag:yaml.org,2002:bool": (yaml.SafeLoader.construct_yaml_bool, (KeyError,)),
+    "tag:yaml.org,2002:timestamp": (
+        yaml.SafeLoader.construct_yaml_timestamp,
+        (ValueError, OverflowError, AttributeError),
+    ),
+}
+for scalar_tag in SCALAR_CONSTRUCTORS:
+    ConfigLoader.add_constructor(scalar_tag, construct_checked_scalar)
+
+
 def parse_config(text: str) -> Config:
     """Parse a bounded, single YAML document without echoing input on errors."""
     if len(text.encode("utf-8")) > MAX_CONFIG_BYTES:
@@ -110,8 +132,7 @@ def parse_config(text: str) -> Config:
         data = yaml.load(text, Loader=ConfigLoader)
     except ConfigError:
         raise
-    except (yaml.YAMLError, ValueError, KeyError, OverflowError) as exc:
-        # SafeLoader scalar constructors can raise native exceptions containing input.
+    except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         location = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
         raise ConfigError([f"Invalid or unsupported YAML{location}."]) from None

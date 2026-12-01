@@ -120,3 +120,10 @@ exit code. Help/version remain text. Parser errors use `command: "cli"`.
 `ok`, `checks`; each check has `name`, `required`, `status`, and `detail` or `version`.
 Messages are for humans, not stable error identifiers. No resolved secrets or
 service connection details are serialized. The interface remains experimental.
+
+Doctor currently buffers stdout/stderr in memory. The five-second timeout limits
+execution time, not output bytes or peak memory. With trusted local executables
+and fixed version probes, Phase 1 keeps the simple subprocess implementation.
+A faulty executable can still exhaust memory. Before accepting untrusted tools or
+long-running commands, introduce bounded streaming with termination and cleanup;
+truncating output after capture would not provide that protection.

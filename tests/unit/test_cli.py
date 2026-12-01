@@ -217,3 +217,48 @@ def test_installed_parser_errors_hide_arguments(tmp_path, args):
     if "--json" in args:
         assert json.loads(result.stdout)["ok"] is False
         assert result.stderr == ""
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize(
+    "scalar",
+    [
+        '!!int ""',
+        '!!float ""',
+        '!!timestamp ""',
+        '!!int "+"',
+        '!!int "_"',
+        '!!bool ""',
+        '!!timestamp "synthetic-sensitive-value"',
+        '!!int "synthetic-sensitive-value"',
+        '!!float "synthetic-sensitive-value"',
+        '!!bool "synthetic-sensitive-value"',
+    ],
+)
+def test_installed_scalar_errors_are_safe(tmp_path, scalar, as_json):
+    source = f"version: {scalar}\n# synthetic-sensitive-value\n"
+    path = tmp_path / "synthetic-private-path.yaml"
+    path.write_text(source)
+    executable = Path(sys.executable).parent / "finrecover"
+    result = subprocess.run(
+        [str(executable), "validate", "-c", str(path)] + (["--json"] if as_json else []),
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 2
+    output = result.stdout + result.stderr
+    for hidden in ("Traceback", "synthetic-sensitive-value", str(path), scalar, source):
+        assert hidden not in output
+    message = "Invalid or unsupported YAML."
+    if as_json:
+        assert json.loads(result.stdout) == {
+            "command": "validate",
+            "ok": False,
+            "messages": [message],
+        }
+        assert result.stderr == ""
+    else:
+        assert result.stdout == ""
+        assert result.stderr == message + "\n"
