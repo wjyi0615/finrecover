@@ -6,9 +6,9 @@ Lightweight, self-hosted, agentless-first infrastructure operations, focused on
 recovery readiness. FinRecover aims to connect PostgreSQL tools and Restic into
 one auditable backup and isolated recovery workflow without changing application code.
 
-**Experimental — Phase 0.** This development scaffold supports only CLI help and
-version output. Backup, restore, configuration validation and job history are
-planned, not implemented. Do not use this version to protect production data.
+**Experimental — Phase 1.** Supports configuration creation/validation and local
+executable readiness checks, alongside help/version. Backup, restore and job
+history are not implemented. Do not use this version to protect production data.
 
 [한국어](README.ko.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/architecture.md)
 
@@ -21,17 +21,23 @@ From a checkout of this branch:
 uv sync --locked --group dev
 uv run --locked finrecover --help
 uv run --locked finrecover --version
+uv run --locked finrecover init
+# Set the environment variables referenced in finrecover.yaml before validating.
+uv run --locked finrecover validate --json
+uv run --locked finrecover doctor --json
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked pytest
 uv build --no-sources
 ```
 
-No PostgreSQL server, Docker, credentials or Restic repository is needed for Phase 0.
-The bare `finrecover` command displays help. Help/version exit with 0; unsupported
-commands/options exit with 2. This version does not offer operational JSON output.
-The package is not published to PyPI. Do not assume `pip install finrecover`
-installs this project.
+Configuration validation is offline: it checks schema and nonempty environment
+references, not connectivity or credential validity. `init` refuses to overwrite
+existing entries. `doctor` reports missing PostgreSQL/Restic tools with exit 1;
+Docker/Compose are optional. The unit suite does not require these external tools.
+See [configuration and CLI contracts](docs/configuration.md) for setup, JSON,
+exit codes, privacy rules and limitations. The package is not published to PyPI.
+Do not assume `pip install finrecover` installs this project.
 
 ## v0.1.0 target
 

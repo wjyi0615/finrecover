@@ -6,8 +6,9 @@
 애플리케이션 소스 수정 없이 PostgreSQL 도구와 Restic을 연결하고,
 백업을 실제로 복구할 수 있는지 확인하는 운영 흐름을 목표로 합니다.
 
-**현재 상태: Experimental / Phase 0.** 구현된 기능은 CLI 도움말과 버전
-출력뿐입니다. 백업, 복구, 설정 검증, 작업 이력은 아직 구현하지 않았습니다.
+**현재 상태: Experimental / Phase 1.** CLI 도움말·버전, 설정 파일 생성,
+YAML 스키마·환경변수 검증, 로컬 도구 준비 상태 확인을 제공합니다.
+백업, 복구, 작업 이력은 아직 구현하지 않았습니다.
 운영 데이터 보호 용도로 사용하지 마세요. PyPI에도 배포하지 않았습니다.
 
 ## 개발 환경 실행
@@ -19,15 +20,34 @@ Python 3.12+와 [uv](https://docs.astral.sh/uv/getting-started/installation/)가
 uv sync --locked --group dev
 uv run --locked finrecover --help
 uv run --locked finrecover --version
+uv run --locked finrecover init
+# finrecover.yaml이 참조하는 환경변수를 설정한 후 실행
+uv run --locked finrecover validate --json
+uv run --locked finrecover doctor --json
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked pytest
 uv build --no-sources
 ```
 
-Phase 0에서는 DB, Docker, Restic, 인증 정보가 필요하지 않습니다.
-인자 없이 실행하면 도움말을 표시합니다. 도움말·버전은 종료 코드 0,
-지원하지 않는 명령·옵션은 2입니다. 운영 명령 및 JSON 출력은 후속 구현입니다.
+`init`은 기본 `finrecover.yaml`을 권한 0600으로 생성하며 기존 파일·디렉터리·
+심볼릭 링크를 덮어쓰지 않습니다. 다른 경로는 `init --config PATH`로 지정합니다.
+`validate` 실행 전 `DATABASE_URL`, `RECOVERY_DATABASE_URL`, `RESTIC_REPOSITORY`,
+`RESTIC_PASSWORD`를 안전한 방식으로 환경변수에 설정하세요. YAML에는 값이 아닌
+변수 이름만 저장합니다. `.env` 자동 로딩과 `${...}` 치환은 제공하지 않습니다.
+
+검증은 오프라인으로 스키마와 환경변수의 존재·빈 값만 확인합니다. DB 접속,
+인증 성공, 복구 대상의 안전성을 증명하지 않습니다. `doctor`는 PostgreSQL 도구와
+Restic의 버전 명령만 실행합니다. 필수 도구가 없으면 종료 코드 1이며,
+Docker/Compose는 선택 항목입니다. 단위 테스트는 해당 도구 설치가 필요 없습니다.
+
+종료 코드: 성공 0, 실행·필수 도구 실패 1, 설정·사용법 오류 또는 기존 파일 충돌 2.
+`init`, `validate`, `doctor`는 `--json` 출력을 지원합니다. 입력값·환경변수 값·
+원시 외부 도구 오류·로컬 절대 경로를 출력하지 않습니다.
+서비스 이름은 영문 소문자로 시작하고 소문자·숫자·`_`·`-`로 된 1–63자이며 중복을
+허용하지 않습니다. 설정 버전은 정수 1이고 모든 필수 필드가 있어야 합니다.
+알 수 없는 필드, 중복 YAML 키, alias/merge key, 64 KiB 초과 및 과도한 중첩은 거부합니다.
+[전체 설정 규칙과 제한사항](docs/configuration.md)을 확인하세요.
 
 ## v0.1.0 목표 및 한계
 

@@ -1,8 +1,9 @@
 # FinRecover engineering rules
 
 FinRecover is an experimental, self-hosted, agentless-first operations CLI.
-Recovery readiness is the product direction. Phase 0 is only the development
-scaffold; v0.1.0 is PostgreSQL Backup Core. Do not build later roadmap features.
+Recovery readiness is the product direction. Phase 0 established the scaffold.
+Current Phase 1 scope is CLI/configuration validation; v0.1.0 is PostgreSQL Backup
+Core. Stop after the requested phase; do not start later roadmap features.
 
 ## Work sequence
 
@@ -66,7 +67,7 @@ scaffold; v0.1.0 is PostgreSQL Backup Core. Do not build later roadmap features.
 - Record tested platforms and limitations. Distinguish backup start, consistency
   point and finish, DB restore duration and service RTO, targets and measurements.
 
-## Phase 0 checks
+## Required checks
 
 `uv sync --locked --group dev`
 

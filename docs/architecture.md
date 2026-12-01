@@ -1,6 +1,7 @@
 # Architecture
 
-Status: design for v0.1.0; only `cli.py` exists in Phase 0.
+Status: Phase 1 implements `cli.py`, `config.py` and `doctor.py`. Backup/recovery
+modules below remain a design for v0.1.0.
 
 FinRecover orchestrates established tools. PostgreSQL owns consistent logical
 export/import, Restic owns encrypted snapshot storage, and SQLite will own local
@@ -34,9 +35,10 @@ Proposed ownership, to be introduced only as implemented:
 - `integrations/postgres.py`, `restic.py`: concrete subprocess arguments and result
   interpretation; no generic execution framework or plugin protocol.
 
-The current Typer entry point has no service state and uses installed package
-metadata as the single version source. YAML/Pydantic, SQLite and subprocess
-wrappers are deferred until the first code that needs them.
+The Typer entry point uses installed package metadata as the single version
+source. `config.py` owns strict Pydantic/YAML validation and environment references;
+`doctor.py` performs local version probes. See [ADR 0002](decisions/0002-configuration-boundary.md).
+SQLite and operational subprocess handling remain deferred.
 
 ## Job model and boundaries (planned)
 

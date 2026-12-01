@@ -1,11 +1,12 @@
 # Dependency inventory
 
-Captured from the locked Phase 0 environment on 2026-12-01. These are declared
+Captured from the locked Phase 1 environment on 2026-12-01. These are declared
 package licenses, not a substitute for reviewing redistribution notices when packaging
 third-party binaries. FinRecover does not vendor PostgreSQL or Restic.
 
-Typer is the only direct runtime dependency. pytest, Ruff and pip-audit are development
-tools. Pydantic currently appears transitively; configuration code does not use it yet.
+Typer, Pydantic and PyYAML are direct runtime dependencies for CLI, schema and safe
+YAML loading. pytest, Ruff and pip-audit are development tools. Rich is already a
+Typer dependency and its ANSI parser is used by help-output tests.
 Hatchling is an isolated build dependency (MIT). Revisit its resolved version at release.
 
 | Installed distribution | Version | Declared license |
@@ -37,6 +38,7 @@ Hatchling is an isolated build dependency (MIT). Revisit its resolved version at
 | pydantic | 2.14.4 | MIT |
 | pydantic_core | 2.50.5 | MIT |
 | Pygments | 2.21.0 | BSD-2-Clause |
+| PyYAML | 6.0.4 | MIT |
 | pyparsing | 3.3.3 | MIT |
 | pytest | 9.2.0 | MIT |
 | requests | 2.34.2 | Apache-2.0 |
