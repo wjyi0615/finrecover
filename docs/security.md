@@ -1,0 +1,36 @@
+# Security boundaries
+
+Status: Phase 0 implements only help/version. The following threats are acceptance
+requirements for future operational code, not claims of completed protection.
+
+| Threat | Required control | Test before operational release |
+| --- | --- | --- |
+| Credentials exposed in Git/output/argv | Environment references, private credential files, safe error codes, Gitleaks | Canary secret tests and inspection of process arguments |
+| Malicious YAML/config | Safe loading, strict Pydantic schema, duplicates/unknown keys rejected | Malformed types/tags/keys, secret-valued errors |
+| Shell or argument injection | Fixed executables, argument arrays, constrained identifiers | Metacharacters, leading option names, paths |
+| Source or live DB overwritten | Positive identity/isolation checks, empty dedicated target, restricted role | Alias/proxy/same-cluster and non-empty cases |
+| Target changes after validation | Isolation policy and protection against concurrent writers/routing changes | Race tests with real DBs |
+| Dump theft or unsafe cleanup | Private owned directories, 0600 files, symlink checks, bounded cleanup | Permission, path escape and interruption tests |
+| False successful backup | Checked pg_dump before upload; validate snapshot result; history transaction | Failed/partial dump, upload and SQLite failures |
+| Concurrent jobs or controller crashes | Per-service local lock and explicit interrupted state | Competing processes, termination and stale-job reconciliation |
+| Dependency/CI compromise | Locked packages, pinned actions/download hashes, least privilege | Audit every resolved runtime dependency, scan Git history and working tree |
+
+The initial controller is trusted and local. Host administrators can access its
+environment and data; environment variables do not protect secrets from the host.
+Restic encryption does not protect temporary plaintext dumps. No privileged CI
+runner or production secret is made available to external PR code.
+
+## Public repository policy
+
+Never commit `.env`, private keys, tokens, production configuration, real dumps,
+Restic data, SQLite histories, logs, temporary test artifacts or personal data.
+`.gitignore` reduces accidental staging but is not a security boundary. Before
+each push inspect tracked files and the exact diff, run Gitleaks with redaction,
+and review generated artifacts. An explicit `git add -f` can bypass ignore rules.
+
+For an exposed credential: stop pushing, notify the maintainer privately, revoke
+and replace the credential, assess exposure, and plan any history cleanup with
+explicit approval. Removing a file alone does not revoke a leaked credential.
+
+Backups, retention deletion, arbitrary remote commands, restoration to populated
+DBs, automatic remediation and execution of AI-generated shell are not provided.
