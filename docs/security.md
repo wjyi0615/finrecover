@@ -1,7 +1,8 @@
 # Security boundaries
 
-Status: Phase 1 implements strict offline configuration validation, private template
-creation and bounded local version probes. Other controls below remain acceptance
+Status: Phase 2 implements private staged backups, minimal child environments,
+bounded operational output and local locking; see [backup boundaries](backup.md).
+Restore/history controls below remain acceptance
 requirements for future operational code, not claims of completed protection.
 
 | Threat | Required control | Test before operational release |
@@ -33,5 +34,5 @@ For an exposed credential: stop pushing, notify the maintainer privately, revoke
 and replace the credential, assess exposure, and plan any history cleanup with
 explicit approval. Removing a file alone does not revoke a leaked credential.
 
-Backups, retention deletion, arbitrary remote commands, restoration to populated
+Retention deletion, arbitrary remote commands, restoration to populated
 DBs, automatic remediation and execution of AI-generated shell are not provided.

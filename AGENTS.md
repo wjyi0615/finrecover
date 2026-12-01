@@ -2,8 +2,8 @@
 
 FinRecover is an experimental, self-hosted, agentless-first operations CLI.
 Recovery readiness is the product direction. Phase 0 established the scaffold.
-Current Phase 1 scope is CLI/configuration validation; v0.1.0 is PostgreSQL Backup
-Core. Stop after the requested phase; do not start later roadmap features.
+Current Phase 2 scope is PostgreSQL backup and Restic integration; exclude restore,
+SQLite history, scheduling and retention. v0.1.0 is PostgreSQL Backup Core. Stop after the requested phase; do not start later roadmap features.
 
 ## Work sequence
 

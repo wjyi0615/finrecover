@@ -1,0 +1,293 @@
+"""PostgreSQL custom archives and explicitly provisioned Restic repositories."""
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from finrecover.config import Config, ConfigError, Service
+from finrecover.process import OperationError, run_tool
+
+
+def required_env(name: str) -> str:
+    value = os.environ.get(name, "")
+    if not value.strip() or "\0" in value:
+        raise ConfigError(["Required operation environment reference is missing or invalid."])
+    return value
+
+
+def tool_environment(work: Path) -> dict[str, str]:
+    return {
+        "PATH": os.defpath if "PATH" not in os.environ else os.environ["PATH"],
+        "LANG": "C",
+        "LC_ALL": "C",
+        "HOME": str(work),
+        "TMPDIR": str(work),
+    }
+
+
+def postgres_environment(connection: str, work: Path) -> dict[str, str]:
+    """Support explicit TCP PostgreSQL URIs; never pass a DSN through argv."""
+    try:
+        uri = urlsplit(connection)
+        query = parse_qs(uri.query, strict_parsing=True, keep_blank_values=True)
+        host, port = uri.hostname, uri.port or 5432
+        user, password, database = (
+            unquote(uri.username or ""),
+            unquote(uri.password or ""),
+            unquote(uri.path[1:]),
+        )
+        sslmode = query.get("sslmode", ["prefer"])
+        if (
+            uri.scheme not in {"postgresql", "postgres"}
+            or not host
+            or uri.fragment
+            or set(query) - {"sslmode"}
+            or len(sslmode) != 1
+            or sslmode[0] not in {"disable", "prefer", "require", "verify-ca", "verify-full"}
+            or not user
+            or not password
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+", database)
+            or any(c in host + user + password for c in "\r\n\0")
+        ):
+            raise ValueError
+    except ValueError:
+        raise ConfigError(
+            ["Invalid PostgreSQL URI; use TCP host, user, password, database and optional sslmode."]
+        ) from None
+
+    def escape(value: str) -> str:
+        return value.replace("\\", "\\\\").replace(":", "\\:")
+
+    passfile = work / "pgpass"
+    with open(passfile, "x", opener=lambda p, flags: os.open(p, flags, 0o600)) as stream:
+        stream.write(
+            ":".join(escape(v) for v in (host, str(port), database, user, password)) + "\n"
+        )
+    return {
+        **tool_environment(work),
+        "PGHOST": host,
+        "PGPORT": str(port),
+        "PGUSER": user,
+        "PGDATABASE": database,
+        "PGPASSFILE": str(passfile),
+        "PGSSLMODE": sslmode[0],
+        "PGCONNECT_TIMEOUT": "10",
+        "PGSERVICEFILE": os.devnull,
+    }
+
+
+def restic_environment(config: Config, work: Path) -> dict[str, str]:
+    repository = required_env(config.storage.repository_env)
+    # No external ssh/backend commands or inherited cloud credential chain in Phase 2.
+    if not (repository.startswith("/") or repository.startswith("rest:https://")):
+        raise ConfigError(
+            ["Restic repository must be an absolute local path or rest:https:// URL."]
+        )
+    return {
+        **tool_environment(work),
+        "RESTIC_REPOSITORY": repository,
+        "RESTIC_PASSWORD": required_env(config.storage.password_env),
+        "RESTIC_PROGRESS_FPS": "0",
+    }
+
+
+def private_directory(path: Path) -> None:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise OperationError(
+            "Unsafe state directory; require an owned private directory without symlinks."
+        )
+
+
+@contextmanager
+def service_lock(state: Path, name: str):
+    private_directory(state)
+    directory = state / name
+    private_directory(directory)
+    fd = os.open(directory / "backup.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+            or info.st_nlink != 1
+        ):
+            raise OperationError("Unsafe service lock file.")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise OperationError("Another backup for this service is still running.") from None
+        yield directory, fd
+    finally:
+        # Never unlink the inode: concurrent processes must lock the same file.
+        os.close(fd)
+
+
+def decode_json(raw: bytes):
+    try:
+        return json.loads(raw)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise OperationError(
+            "Restic returned invalid structured output; success is unconfirmed."
+        ) from None
+
+
+def snapshot_id(value) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value):
+        raise OperationError(
+            "Restic returned an invalid snapshot identifier; success is unconfirmed."
+        )
+    return value
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def backup_service(config: Config, service: Service, state: Path, timeout: float) -> dict:
+    with service_lock(state, service.name) as (directory, lock_fd):
+        work = directory / "work"
+        # The inherited flock prevents reclamation while an orphan tool still runs.
+        if work.is_symlink():
+            raise OperationError("Unsafe temporary directory; manual inspection required.")
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir(mode=0o700)
+        try:
+            pg_env = postgres_environment(required_env(service.connection_env), work)
+            restic_env = restic_environment(config, work)
+            started, timer, run_id = utc_now(), time.monotonic(), uuid.uuid4().hex
+            archive = work / "database.dump"
+            archive.touch(mode=0o600)
+            run_tool(
+                ["pg_dump", "--format=custom", "--no-password", "--file=database.dump"],
+                pg_env,
+                work,
+                timeout,
+                "pg_dump",
+                lock_fd,
+            )
+            with archive.open("rb") as stream:
+                if stream.read(5) != b"PGDMP":
+                    raise OperationError("pg_dump did not produce a custom-format archive.")
+                stream.seek(0)
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            size = archive.stat().st_size
+            manifest = {
+                "format_version": 1,
+                "service": service.name,
+                "run_id": run_id,
+                "started_at": started,
+                "dump_completed_at": utc_now(),
+                "archive_bytes": size,
+                "archive_sha256": digest,
+                "recovery_point": None,
+            }
+            with open(
+                work / "manifest.json", "x", opener=lambda p, f: os.open(p, f, 0o600)
+            ) as stream:
+                json.dump(manifest, stream)
+            raw = run_tool(
+                [
+                    "restic",
+                    "--no-cache",
+                    "--json",
+                    "backup",
+                    "--host",
+                    "finrecover",
+                    "--tag",
+                    "finrecover",
+                    "--tag",
+                    f"service:{service.name}",
+                    "--tag",
+                    f"run:{run_id}",
+                    "--",
+                    "database.dump",
+                    "manifest.json",
+                ],
+                restic_env,
+                work,
+                timeout,
+                "restic backup",
+                lock_fd,
+            )
+            events = [decode_json(line) for line in raw.splitlines() if line.strip()]
+            if (
+                not events
+                or not isinstance(events[-1], dict)
+                or events[-1].get("message_type") != "summary"
+                or any(not isinstance(e, dict) or e.get("message_type") == "error" for e in events)
+            ):
+                raise OperationError(
+                    "Restic backup summary missing or reports errors; success is unconfirmed."
+                )
+            identifier = snapshot_id(events[-1].get("snapshot_id"))
+            return {
+                **manifest,
+                "snapshot_id": identifier,
+                "completed_at": utc_now(),
+                "duration_seconds": round(time.monotonic() - timer, 6),
+            }
+        finally:
+            shutil.rmtree(work)
+
+
+def list_snapshots(config: Config, service: Service, state: Path, timeout: float) -> list[dict]:
+    # Listing uses its own private temporary directory and does not block a backup.
+    from tempfile import TemporaryDirectory
+
+    private_directory(state)
+    with TemporaryDirectory(prefix="snapshots-", dir=state) as temporary:
+        work = Path(temporary)
+        raw = run_tool(
+            [
+                "restic",
+                "--no-cache",
+                "--json",
+                "snapshots",
+                "--tag",
+                f"finrecover,service:{service.name}",
+            ],
+            restic_environment(config, work),
+            work,
+            timeout,
+            "restic snapshots",
+        )
+    records = decode_json(raw)
+    if not isinstance(records, list):
+        raise OperationError("Restic returned an invalid snapshot list.")
+    result = []
+    for record in records:
+        if not isinstance(record, dict) or not isinstance(record.get("tags"), list):
+            raise OperationError("Restic returned invalid snapshot metadata.")
+        if not all(tag in record["tags"] for tag in ("finrecover", f"service:{service.name}")):
+            continue
+        try:
+            stamp = record["time"]
+            if not isinstance(stamp, str) or len(stamp) > 64:
+                raise ValueError
+            timestamp = datetime.fromisoformat(stamp)
+            if timestamp.tzinfo is None:
+                raise ValueError
+        except (KeyError, ValueError):
+            raise OperationError("Restic returned an invalid snapshot timestamp.") from None
+        result.append(
+            {
+                "snapshot_id": snapshot_id(record.get("id")),
+                "service": service.name,
+                "snapshot_time": timestamp.astimezone(UTC).isoformat(),
+            }
+        )
+    return result

@@ -9,4 +9,7 @@
   validation, JSON/exit-code contracts and local executable readiness probes.
 - Safe error rendering and negative/security tests for configuration and CLI inputs.
 
-No release has been published. Backup and recovery remain planned features.
+- Phase 2: staged PostgreSQL custom archives, encrypted Restic upload/listing,
+  per-service locks, bounded subprocesses and disposable Compose integration tests.
+
+No release has been published. Database restoration remains planned.

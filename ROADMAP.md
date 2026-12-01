@@ -19,15 +19,13 @@ The Phase 0 scaffold is tracked in [Issue #1](https://github.com/wjyi0615/finrec
 ## Current delivery sequence
 
 1. Phase 0 PR #2 merged after explicit maintainer approval; scaffold CI passed.
-2. Phase 1 [Issue #3](https://github.com/wjyi0615/finrecover/issues/3): init,
-   validate, doctor, strict Pydantic/YAML and environment-reference validation.
-   Implementation/tests/documentation are on `feat/config-validation`; the Issue
-   records the latest verification, PR and remaining steps for resuming work.
-3. Await Phase 1 PR review and explicit merge approval. Do not auto-merge.
-4. Stop here until a separate request starts Phase 2.
-5. Later: history/locking, PostgreSQL dumps, Restic, safe restore/verification and
-   real integration tests in focused Issues/PRs.
-6. Security/failure review and operational docs precede any release request.
+2. Phase 1 PR #4 merged after explicit approval, including scalar-error fixes and passing CI.
+3. Phase 2 [Issue #5](https://github.com/wjyi0615/finrecover/issues/5): PostgreSQL
+   custom archives, Restic upload/listing and local per-service locking on
+   `feat/postgres-restic-backup`. Issue records verification and remaining work.
+4. Phase 2 PR awaits explicit review/merge approval. Stop before Phase 3.
+5. Later: isolated restore/verification, history and recovery-readiness evidence;
+   detailed scope requires a separate request. No automatic scheduling/retention.
 
 All versions in the table remain planned. No release/PyPI publication is authorized.
 Future Issues are created when actionable. RPO/RTO evidence is a 0.2 concern;

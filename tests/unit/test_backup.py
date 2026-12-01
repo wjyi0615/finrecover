@@ -1,0 +1,184 @@
+"""Operation contracts without a database; subprocess boundary uses real processes."""
+
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from finrecover.backup import (
+    backup_service,
+    list_snapshots,
+    postgres_environment,
+    restic_environment,
+    service_lock,
+)
+from finrecover.config import TEMPLATE, ConfigError, parse_config
+from finrecover.process import OperationError, run_tool
+
+
+@pytest.fixture
+def settings(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test:synthetic-secret@localhost/test")
+    monkeypatch.setenv("RESTIC_REPOSITORY", str(tmp_path / "repo"))
+    monkeypatch.setenv("RESTIC_PASSWORD", "synthetic-repository-secret")
+    monkeypatch.setenv("UNRELATED_SECRET", "must-not-inherit")
+    return parse_config(TEMPLATE)
+
+
+def test_minimal_environments_and_private_password(settings, tmp_path):
+    pg = postgres_environment(os.environ["DATABASE_URL"], tmp_path)
+    restic = restic_environment(settings, tmp_path)
+    assert "PGPASSWORD" not in pg
+    assert "RESTIC_PASSWORD" not in pg
+    assert "PGPASSFILE" not in restic
+    for env in (pg, restic):
+        assert "DATABASE_URL" not in env
+        assert "UNRELATED_SECRET" not in env
+    path = Path(pg["PGPASSFILE"])
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert path.read_text() == "localhost:5432:test:test:synthetic-secret\n"
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "dbname=bad password=synthetic-secret",
+        "postgresql://test:secret@localhost/db?options=bad",
+        "postgresql://test:secret@localhost/db?sslmode=invalid",
+        "postgresql://test:secret@localhost/db?sslmode=require&sslmode=disable",
+        "postgresql://test:secret@localhost/db%00",
+        "postgresql://test:secret@localhost/db=x",
+        "postgresql://test:secret@localhost:bad/db",
+    ],
+)
+def test_invalid_connection_safe(uri, tmp_path):
+    with pytest.raises(ConfigError) as exc:
+        postgres_environment(uri, tmp_path)
+    assert "secret" not in str(exc.value)
+    assert uri not in str(exc.value)
+
+
+def test_lock_rejects_overlap_and_releases(tmp_path):
+    state = tmp_path / "state"
+    with service_lock(state, "example"):
+        with pytest.raises(OperationError, match="still running"):
+            with service_lock(state, "example"):
+                pytest.fail("overlapping lock acquired")
+    with service_lock(state, "example"):
+        pass
+
+
+def test_lock_survives_parent_close_while_child_runs(tmp_path):
+    state = tmp_path / "state"
+    with service_lock(state, "example") as (_, fd):
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"], pass_fds=(fd,)
+        )
+    try:
+        with pytest.raises(OperationError, match="still running"):
+            with service_lock(state, "example"):
+                pytest.fail("orphan process lost lock")
+    finally:
+        child.kill()
+        child.wait()
+    with service_lock(state, "example"):
+        pass
+
+
+def test_reject_state_symlink_and_public_permissions(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir(mode=0o700)
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    with pytest.raises(OperationError):
+        with service_lock(link, "example"):
+            pass
+    target.chmod(0o755)
+    with pytest.raises(OperationError):
+        with service_lock(target, "example"):
+            pass
+
+
+@pytest.mark.parametrize(
+    "script,reason",
+    [
+        ("import time; time.sleep(10)", "timed out"),
+        ("import os,signal; os.kill(os.getpid(),signal.SIGTERM)", "signal"),
+        ('import sys; print("synthetic-secret", file=sys.stderr); sys.exit(3)', "code 3"),
+        ('import sys; sys.stdout.write("x"*100000)', "safety limit"),
+        ('import sys; sys.stderr.write("x"*100000)', "safety limit"),
+    ],
+)
+def test_process_failure_boundaries(tmp_path, script, reason):
+    with pytest.raises(OperationError, match=reason) as exc:
+        run_tool([sys.executable, "-c", script], {}, tmp_path, 0.2, "test", output_limit=1000)
+    assert "synthetic-secret" not in str(exc.value)
+
+
+def test_process_success_and_missing_tool(tmp_path):
+    assert run_tool([sys.executable, "-c", 'print("ok")'], {}, tmp_path, 2, "test") == b"ok\n"
+    with pytest.raises(OperationError, match="cannot start"):
+        run_tool(["/nonexistent/finrecover-test"], {}, tmp_path, 1, "test")
+
+
+@pytest.mark.parametrize("failure_stage", ["pg_dump", "restic backup", "invalid summary"])
+def test_backup_failure_cleanup_order(settings, tmp_path, monkeypatch, failure_stage):
+    calls = []
+
+    def tool(command, env, cwd, timeout, stage, lock_fd):
+        calls.append(stage)
+        assert "synthetic-secret" not in " ".join(command)
+        assert stat.S_IMODE(cwd.stat().st_mode) == 0o700
+        if stage == failure_stage:
+            raise OperationError("synthetic failure")
+        if stage == "pg_dump":
+            (cwd / "database.dump").write_bytes(b"PGDMPsynthetic")
+            return b""
+        return b'{"message_type":"summary","snapshot_id":"not-an-id"}'
+
+    monkeypatch.setattr("finrecover.backup.run_tool", tool)
+    state = tmp_path / "state"
+    with pytest.raises(OperationError):
+        backup_service(settings, settings.services[0], state, 1)
+    assert calls == (["pg_dump"] if failure_stage == "pg_dump" else ["pg_dump", "restic backup"])
+    assert not (state / "example-postgres/work").exists()
+
+
+def test_backup_success_curated_result(settings, tmp_path, monkeypatch):
+    def tool(command, env, cwd, timeout, stage, lock_fd):
+        if stage == "pg_dump":
+            (cwd / "database.dump").write_bytes(b"PGDMPsynthetic")
+            return b""
+        assert command[-2:] == ["database.dump", "manifest.json"]
+        assert "init" not in command
+        assert (cwd / "manifest.json").stat().st_mode & 0o077 == 0
+        return json.dumps({"message_type": "summary", "snapshot_id": "a" * 64}).encode()
+
+    monkeypatch.setattr("finrecover.backup.run_tool", tool)
+    result = backup_service(settings, settings.services[0], tmp_path / "state", 1)
+    assert result["archive_bytes"] == 14
+    assert result["snapshot_id"] == "a" * 64
+    assert result["recovery_point"] is None
+    assert result["duration_seconds"] >= 0
+    assert "secret" not in json.dumps(result)
+
+
+def test_snapshots_filter_and_hide_metadata(settings, tmp_path, monkeypatch):
+    data = [
+        {
+            "id": "a" * 64,
+            "time": "2026-01-01T00:00:00Z",
+            "tags": ["finrecover", "service:example-postgres"],
+            "hostname": "synthetic-secret",
+        },
+        {"tags": ["finrecover", "service:another-service"]},
+    ]
+    monkeypatch.setattr("finrecover.backup.run_tool", lambda *a: json.dumps(data).encode())
+    result = list_snapshots(settings, settings.services[0], tmp_path / "state", 1)
+    assert len(result) == 1
+    assert result[0]["snapshot_id"] == "a" * 64
+    assert "secret" not in json.dumps(result)
