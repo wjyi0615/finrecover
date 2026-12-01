@@ -233,7 +233,36 @@ def backup_service(config: Config, service: Service, state: Path, timeout: float
                 raise OperationError(
                     "Restic backup summary missing or reports errors; success is unconfirmed."
                 )
-            identifier = snapshot_id(events[-1].get("snapshot_id"))
+            reported = events[-1].get("snapshot_id")
+            if not isinstance(reported, str) or not re.fullmatch(
+                r"(?:[a-f0-9]{8}|[a-f0-9]{64})", reported
+            ):
+                raise OperationError(
+                    "Restic returned an invalid snapshot identifier; success is unconfirmed."
+                )
+            # Restic 0.14 summaries use short IDs. Confirm full identity using this run's tags.
+            tags = ["finrecover", f"service:{service.name}", f"run:{run_id}"]
+            confirmed = decode_json(
+                run_tool(
+                    ["restic", "--no-cache", "--json", "snapshots", "--tag", ",".join(tags)],
+                    restic_env,
+                    work,
+                    timeout,
+                    "restic confirmation",
+                    lock_fd,
+                )
+            )
+            if (
+                not isinstance(confirmed, list)
+                or len(confirmed) != 1
+                or not isinstance(confirmed[0], dict)
+                or not isinstance(confirmed[0].get("tags"), list)
+                or not all(tag in confirmed[0]["tags"] for tag in tags)
+            ):
+                raise OperationError("Restic snapshot confirmation failed; success is unconfirmed.")
+            identifier = snapshot_id(confirmed[0].get("id"))
+            if not identifier.startswith(reported):
+                raise OperationError("Restic snapshot identity mismatch; success is unconfirmed.")
             return {
                 **manifest,
                 "snapshot_id": identifier,

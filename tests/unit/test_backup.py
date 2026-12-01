@@ -148,15 +148,18 @@ def test_backup_failure_cleanup_order(settings, tmp_path, monkeypatch, failure_s
     assert not (state / "example-postgres/work").exists()
 
 
-def test_backup_success_curated_result(settings, tmp_path, monkeypatch):
+@pytest.mark.parametrize("id_length", [8, 64])
+def test_backup_success_curated_result(settings, tmp_path, monkeypatch, id_length):
     def tool(command, env, cwd, timeout, stage, lock_fd):
         if stage == "pg_dump":
             (cwd / "database.dump").write_bytes(b"PGDMPsynthetic")
             return b""
+        if stage == "restic confirmation":
+            return json.dumps([{"id": "a" * 64, "tags": command[-1].split(",")}]).encode()
         assert command[-2:] == ["database.dump", "manifest.json"]
         assert "init" not in command
         assert (cwd / "manifest.json").stat().st_mode & 0o077 == 0
-        return json.dumps({"message_type": "summary", "snapshot_id": "a" * 64}).encode()
+        return json.dumps({"message_type": "summary", "snapshot_id": "a" * id_length}).encode()
 
     monkeypatch.setattr("finrecover.backup.run_tool", tool)
     result = backup_service(settings, settings.services[0], tmp_path / "state", 1)
@@ -191,3 +194,25 @@ def test_invalid_snapshot_timestamps_are_safe(settings, tmp_path, monkeypatch, s
     with pytest.raises(OperationError, match="invalid snapshot timestamp") as error:
         list_snapshots(settings, settings.services[0], tmp_path / "state", 1)
     assert "synthetic-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("failure", ["missing", "multiple", "wrong_tag", "wrong_id"])
+def test_unconfirmed_snapshot_never_succeeds(settings, tmp_path, monkeypatch, failure):
+    def tool(command, env, cwd, timeout, stage, lock_fd):
+        if stage == "pg_dump":
+            (cwd / "database.dump").write_bytes(b"PGDMPsynthetic")
+            return b""
+        if stage == "restic backup":
+            return b'{"message_type":"summary","snapshot_id":"aaaaaaaa"}'
+        record = {"id": "a" * 64, "tags": command[-1].split(",")}
+        if failure == "wrong_tag":
+            record["tags"] = ["finrecover", "service:other"]
+        if failure == "wrong_id":
+            record["id"] = "b" * 64
+        records = [] if failure == "missing" else [record] * (2 if failure == "multiple" else 1)
+        return json.dumps(records).encode()
+
+    monkeypatch.setattr("finrecover.backup.run_tool", tool)
+    with pytest.raises(OperationError, match="unconfirmed"):
+        backup_service(settings, settings.services[0], tmp_path / "state", 1)
+    assert not (tmp_path / "state/example-postgres/work").exists()

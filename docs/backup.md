@@ -51,7 +51,8 @@ Text success prints the same curated result; text errors go to stderr.
 3. Require exit 0 and the custom archive signature, then record bytes and SHA-256.
 4. Upload only `database.dump` and `manifest.json` with Restic JSON output, fixed
    host label `finrecover`, and tags `finrecover`, `service:NAME`, `run:UUID`.
-5. Require Restic exit 0 and a valid summary/full snapshot ID. Partial backup exit 3
+5. Require Restic exit 0, a valid summary and a matching full snapshot ID confirmed
+   by application/service/run tags. Restic 0.14 summary IDs are short. Partial backup exit 3
    is failure. A missing/invalid summary is unconfirmed, even if a snapshot exists.
 6. Remove temporary data and release the lock. No automatic retries.
 
