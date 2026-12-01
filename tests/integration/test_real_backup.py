@@ -1,5 +1,6 @@
 """Real tools only. Run inside the disposable Compose environment, never on production."""
 
+import copy
 import fcntl
 import hashlib
 import json
@@ -70,7 +71,7 @@ def setup(tmp_path):
     # Only the test operator initializes the disposable repository. FinRecover never does.
     execute(["restic", "init"], env, tmp_path)
     config = yaml.safe_load(TEMPLATE)
-    config["services"].append({**config["services"][0], "name": "second-service"})
+    config["services"].append({**copy.deepcopy(config["services"][0]), "name": "second-service"})
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(config))
     cli = str(Path(sys.executable).parent / "finrecover")

@@ -1,8 +1,8 @@
 # CLI and configuration — Phase 1
 
-This version creates and validates configuration and probes local executables.
-It does **not** connect to PostgreSQL, authenticate to Restic, initialize a backup
-repository, back up data, or prove recovery safety.
+The init/validate/doctor commands create/check configuration and probe local tools.
+They do not connect to databases or repositories and do not prove recovery safety.
+Phase 2 backup/snapshots commands are documented separately in [backup.md](backup.md).
 
 ## Quick start
 

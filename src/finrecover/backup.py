@@ -281,13 +281,14 @@ def list_snapshots(config: Config, service: Service, state: Path, timeout: float
             timestamp = datetime.fromisoformat(stamp)
             if timestamp.tzinfo is None:
                 raise ValueError
-        except (KeyError, ValueError):
+            normalized = timestamp.astimezone(UTC).isoformat()
+        except (KeyError, ValueError, OverflowError):
             raise OperationError("Restic returned an invalid snapshot timestamp.") from None
         result.append(
             {
                 "snapshot_id": snapshot_id(record.get("id")),
                 "service": service.name,
-                "snapshot_time": timestamp.astimezone(UTC).isoformat(),
+                "snapshot_time": normalized,
             }
         )
     return result

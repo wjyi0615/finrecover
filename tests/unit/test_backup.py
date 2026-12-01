@@ -182,3 +182,12 @@ def test_snapshots_filter_and_hide_metadata(settings, tmp_path, monkeypatch):
     assert len(result) == 1
     assert result[0]["snapshot_id"] == "a" * 64
     assert "secret" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("stamp", ["synthetic-secret", "0001-01-01T00:00:00+23:00", None])
+def test_invalid_snapshot_timestamps_are_safe(settings, tmp_path, monkeypatch, stamp):
+    data = [{"id": "a" * 64, "time": stamp, "tags": ["finrecover", "service:example-postgres"]}]
+    monkeypatch.setattr("finrecover.backup.run_tool", lambda *a: json.dumps(data).encode())
+    with pytest.raises(OperationError, match="invalid snapshot timestamp") as error:
+        list_snapshots(settings, settings.services[0], tmp_path / "state", 1)
+    assert "synthetic-secret" not in str(error.value)
