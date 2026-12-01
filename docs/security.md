@@ -1,6 +1,7 @@
 # Security boundaries
 
-Status: Phase 0 implements only help/version. The following threats are acceptance
+Status: Phase 1 implements strict offline configuration validation, private template
+creation and bounded local version probes. Other controls below remain acceptance
 requirements for future operational code, not claims of completed protection.
 
 | Threat | Required control | Test before operational release |

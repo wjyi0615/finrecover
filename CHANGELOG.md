@@ -2,7 +2,11 @@
 
 ## Unreleased — 0.1.0.dev0
 
-- Proposed Phase 0 development scaffold: CLI help/version, packaging, checks and CI.
+- Phase 0 development scaffold: CLI help/version, packaging, checks and CI.
 - English/Korean documentation, architecture, roadmap and security/contribution policies.
+
+- Phase 1: private no-overwrite YAML initialization, strict schema/environment
+  validation, JSON/exit-code contracts and local executable readiness probes.
+- Safe error rendering and negative/security tests for configuration and CLI inputs.
 
 No release has been published. Backup and recovery remain planned features.

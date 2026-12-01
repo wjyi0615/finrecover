@@ -18,16 +18,17 @@ The Phase 0 scaffold is tracked in [Issue #1](https://github.com/wjyi0615/finrec
 
 ## Current delivery sequence
 
-1. Approve public repository and initial main push of project policies.
-2. Create `v0.1.0 Backup Core` milestone and the bootstrap Issue.
-3. Submit `feat/project-bootstrap`: packaging, help/version CLI, lint/tests and CI.
-4. Wait for checks and explicit merge approval.
-5. Open the configuration-validation Issue and implement strict YAML plus `init`,
-   `validate`, and the applicable `doctor` checks in a focused PR.
-6. Add job history/locking, PostgreSQL dumps and Restic integration in testable PRs.
-7. Implement fail-closed restoration and verification with real integration tests.
-8. Complete security/failure review and installation/recovery documentation.
-9. Request separate approval for release and any package publication.
+1. Phase 0 PR #2 merged after explicit maintainer approval; scaffold CI passed.
+2. Phase 1 [Issue #3](https://github.com/wjyi0615/finrecover/issues/3): init,
+   validate, doctor, strict Pydantic/YAML and environment-reference validation.
+   Implementation/tests/documentation are on `feat/config-validation`; the Issue
+   records the latest verification, PR and remaining steps for resuming work.
+3. Await Phase 1 PR review and explicit merge approval. Do not auto-merge.
+4. Stop here until a separate request starts Phase 2.
+5. Later: history/locking, PostgreSQL dumps, Restic, safe restore/verification and
+   real integration tests in focused Issues/PRs.
+6. Security/failure review and operational docs precede any release request.
 
-Future Issues are created when their implementation is actionable, not in bulk.
-RPO/RTO evidence is a 0.2 concern; 0.1 timestamps must not imply an exact recovery point.
+All versions in the table remain planned. No release/PyPI publication is authorized.
+Future Issues are created when actionable. RPO/RTO evidence is a 0.2 concern;
+logical dump timestamps must not imply an exact recovery point.

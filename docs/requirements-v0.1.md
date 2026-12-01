@@ -1,6 +1,7 @@
 # v0.1.0 acceptance contract
 
-Status: planned unless explicitly listed as Phase 0. Every feature needs an Issue,
+Status: Phase 1 implements offline configuration/init/doctor. Backup, restoration
+and service connectivity remain planned. Every feature needs an Issue,
 observable acceptance criteria and positive/negative tests before merge.
 
 | Area | Required behavior | Evidence |
