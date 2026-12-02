@@ -18,7 +18,7 @@ def run(args, env, *, error=None):
     assert result.returncode and error in result.stderr, (args[0], result.stderr)
 
 
-def probe(root, stack):
+def disposable_clusters(root, stack):
     base = {"PATH": os.environ["PATH"], "LC_ALL": "C", "HOME": str(root), "PGCONNECT_TIMEOUT": "3"}
 
     def init(name):
@@ -48,14 +48,20 @@ def probe(root, stack):
         stack.callback(run, ["pg_ctl", "-D", data, "-m", "immediate", "-w", "stop"], base)
         return {**base, "PGHOST": str(socket), "PGUSER": "bootstrap", "PGDATABASE": "postgres"}
 
-    def sql(env, query, error=None):
-        return run(["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-c", query], env, error=error)
-
     print(run(["postgres", "--version"], base), flush=True)
     source_data = init("source")
     clone_data = root / "clone"
     shutil.copytree(source_data, clone_data)  # offline physical clone of a new fixture
     source, clone, target = start(source_data), start(clone_data), start(init("target"))
+    return source, clone, target
+
+
+def sql(env, query, error=None):
+    return run(["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-c", query], env, error=error)
+
+
+def probe(root, stack):
+    source, clone, target = disposable_clusters(root, stack)
     identity = "SELECT system_identifier FROM pg_control_system()"
     source_id = sql(source, identity)
     assert source_id.isdecimal() and sql(target, identity) != source_id
