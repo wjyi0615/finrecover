@@ -34,3 +34,132 @@ restore remains unavailable rather than offering an unsafe override.
 No retention deletion, source mutation, PITR, automatic drill environment or RPO
 calculation is implemented in Phase 0. Exact recovery-point timestamps may be
 unknown for logical dumps; record that limit rather than fabricating data-loss metrics.
+
+## Phase 3.1 decision for Issue #7
+
+The first supported destination is a dedicated, single-tenant PostgreSQL recovery
+instance under a trusted local provisioner. An operator-supplied server URL,
+an empty catalog, an advisory lock, or a caller-set "isolated" flag cannot authorize
+writes. The existing `recovery.target_env` can select an enrolled destination.
+It cannot enroll one. Arbitrary network endpoints, connection pools, shared
+clusters and physical clones are outside the initial profile.
+
+### Isolation contract before any restore writes
+
+- A trusted provisioner owns the target bootstrap capability, separate from
+  the CLI and absent on the source. It provisions a fresh instance from initdb,
+  an exclusive local Unix socket in protected directories, no TCP listener,
+  no untrusted co-tenants or background writers, restricted client authentication
+  and a one-use restore identity. The service's source credentials never reach
+  the target or pg_restore. Source identification needs a read-only connection.
+- Require authenticated, out-of-band enrollment binding service, source cluster
+  identity at backup time, allowed target instance identity, immutable socket
+  route, database, role, snapshot ID, run ID and lease lifetime. Only the
+  provisioner can issue it. An identity query may use a specific EXECUTE grant
+  on pg_catalog.pg_control_system(). No general superuser grant to the CLI.
+  Compare live source and target system_identifier values to their enrolled
+  values. Reject missing evidence, equal IDs (including clones), inaccessible
+  source, or mismatches before allowing target provisioning or restore.
+- The provisioner creates a **new uniquely named** database from pristine
+  template0 with ALLOW_CONNECTIONS false. A name collision fails. Never adopt
+  or erase a previously used database, even if tables look empty. Revoke PUBLIC
+  database privileges, grant only CONNECT to the dedicated login and open the
+  database under the exclusive lease. Bootstrap grants only the schema rights
+  needed for the supported archive profile. Use a NOLOGIN administrative owner.
+  The restore role has no source login, memberships, elevated attributes, or
+  ability to administer the cluster. Separate setup authority from archive SQL.
+- Validate database OID/name, cluster ID, role, absence of unexpected sessions,
+  and baseline catalogs against the provisioned template. Include user schemas,
+  relations/sequences, routines, types, extensions and large objects. Baseline
+  objects such as public and plpgsql are expected. A table-only scan misses data
+  and executable objects. The fresh-allocation receipt is required even when
+  all catalog checks pass.
+- Hold the exclusive destination lease across setup, checks, pg_restore, and
+  verification. The provisioner must prevent new writers (including another
+  invocation using the same role), route replacement, process restart/failover,
+  and privileged administrative changes throughout. Only the provisioner and
+  per-run controller may access the socket and credentials. Use a private
+  immutable mount/namespace, dedicated OS identities and denied source egress.
+  A local flock additionally serializes this controller. Reconnecting through
+  the same path or checking pg_stat_activity once does not bind later commands.
+  If exclusivity or route continuity cannot be enforced, refuse the operation.
+  After lease loss or interruption, fence/quarantine the instance, terminate
+  workers, and require a new allocation. Never reopen an old target on retry.
+
+### Implementation gates for the same feature branch
+
+1. **3.2 — Authenticate and materialize the artifact.** Require the full 64-hex
+   ID and an exact single snapshot. Match application, selected service and one
+   canonical run tag to a strict, bounded manifest. Match version, service,
+   run_id, positive byte count and SHA-256. Reject ambiguous/missing tags, type
+   coercion, duplicate fields, unexpected archive paths/types and size overflow.
+   Read only the two fixed regular files. Stream archive bytes to an exclusively
+   created 0600 file in an owned 0700 workspace, count and hash while reading,
+   enforce an independent disk quota and manifest size, and require tool exit
+   zero before use. Keep the 4 MiB diagnostic/metadata budget and deadline
+   separate from archive bytes. Pin verified bytes through execution and clean
+   up on every handled failure. No DB write during this step.
+2. **3.3 — Execute against the leased target.** Accept only trusted source SQL
+   and snapshots from an explicitly authorized producer. Restic authentication
+   and a matching internal hash cannot distinguish a malicious authorized writer.
+   For the basic table/data profile, run pg_restore as the restricted role with
+   --single-transaction, --exit-on-error, --no-owner and --no-privileges. No
+   --clean, --create, DROP DATABASE, parallel workers or automatic retry.
+   Fail closed on unsupported privileged objects/extensions or side effects.
+   Keep credentials out of arguments, use minimal child environments, bound
+   output and terminate the process group on timeout/cancellation.
+3. **3.4 — Verify the actual outcome.** Bind subsequent verify to the same
+   provisioned run, full snapshot ID, target identity and sealed post-restore
+   state. Reconnect read-only using fixed, qualified checks and a safe search
+   path. Compare approved schema/keys and stable ordered data counts/digests
+   with trusted expected values captured at the dump's consistent snapshot.
+   No user-supplied SQL. Missing expected evidence means verification cannot
+   succeed. Emit sanitized JSON and distinguish download/integrity, DB restore,
+   and verification times. DB restore duration ends at successful transaction
+   completion. Service RTO requires separate application evidence.
+4. **3.5 — Review and PR.** Require real Restic/PostgreSQL positive and negative
+   integration cases, including credential isolation, a populated destination,
+   route change, existing/concurrent writers, clone, lost lease, corrupted and
+   cross-service archives, large files, rollback and post-restore mismatch.
+   Publish observed outcomes with tested versions and limits before review.
+
+**Open prerequisites.** The Phase 2 version-1 manifest contains neither source
+cluster identity nor a backup-consistent schema/data expectation. Do not infer
+them from current live rows. A trusted snapshot-specific sidecar or a versioned
+producer contract with an exported PostgreSQL snapshot shared by dump and
+evidence collection is needed. Legacy snapshots require equivalent independent
+evidence or must be rejected. Define signing/provisioner key custody, lease and
+receipt validation, OS isolation enforcement, approved object profile, canonical
+digest semantics and supported versions before enabling restore. A timestamp,
+DSN comparison or SQL probe cannot substitute for those external guarantees.
+
+### Reproduce the design probe
+
+Run `python3 tests/design/probe_recovery.py` as a non-root user with PostgreSQL
+15 server/client tools on PATH. The probe creates its own disposable clusters
+under a private temporary directory with TCP disabled. It ignores inherited
+PostgreSQL connection variables. Local trust authentication is test-only and
+assumes sole control of the OS account. This probe exercises database semantics,
+not the future isolation provider, Restic downloader or product commands.
+
+References: [PostgreSQL 15 CREATE DATABASE](https://www.postgresql.org/docs/15/sql-createdatabase.html),
+[client authentication](https://www.postgresql.org/docs/15/auth-pg-hba-conf.html),
+[pg_restore flags and archive trust](https://www.postgresql.org/docs/15/app-pgrestore.html).
+
+### Observed in 3.1
+
+The standalone probe passed on PostgreSQL 15.20 (macOS ARM64), built from the
+checksum-verified upstream source. Three real local servers exercised these cases:
+
+| Probe | Observed result | Design consequence |
+| --- | --- | --- |
+| Separately initialized instances, another DB in the source, and an offline physical copy | Independent instances had distinct system IDs. A second database, socket alias and physical copy reported the source ID. | Reject equality. Require independent enrollment even for distinct IDs. |
+| Replace a disposable socket alias between connections | The second query reached another cluster. | Pin routing for the entire lease, including the separate pg_restore connection. |
+| Remove/grant EXECUTE on the control function | The restricted login was denied and then obtained the same ID as bootstrap after a narrow grant. The loader login did not exist on source. | Fail on unavailable evidence. Grant only the identity capability where required. |
+| Create closed from template0, revoke PUBLIC, then open | Closed database rejected loader. After opening, outsider was denied. Loader could neither create roles nor create public tables before its schema grant. An existing DB name was rejected. | Provision a new DB and grant privileges before admitting the restore login. |
+| Revoke CONNECT from an already connected writer | A new connection failed, but the original session inserted a row. | Exclude writers from birth and retain exclusivity. ACL changes alone cannot fence existing sessions. |
+| Restricted-role restore of two simple tables | A separate read confirmed fixture row 7 and its primary key. Source still returned row 7. On a deliberate target name conflict the earlier table creation rolled back and the pre-existing witness row remained. | Transactional restore works for this tested profile. Failures still quarantine the dedicated destination. |
+
+The experiment used a locally generated trusted custom archive. Live Restic
+retrieval, OS-level lease fencing, large archives and recovery timing remain for
+the later implementation and integration gates.
