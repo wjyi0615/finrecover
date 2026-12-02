@@ -32,6 +32,8 @@ def execute(args, env, cwd, expected=0, timeout=60):
     assert result.returncode == expected, (
         f"{Path(args[0]).name}: unexpected exit {result.returncode}"
     )
+    if Path(args[0]).name == "finrecover":
+        assert not result.stderr, "JSON CLI must not emit raw stderr"
     return result.stdout
 
 
@@ -158,7 +160,9 @@ def test_real_backup_integrity_and_service_snapshots(setup):
     execute(["restic", "check", "--read-data"], env, root)
 
 
-@pytest.mark.parametrize("failure", ["database_auth", "missing_repository", "restic_auth"])
+@pytest.mark.parametrize(
+    "failure", ["database_auth", "missing_repository", "unreachable_repository", "restic_auth"]
+)
 def test_real_failures_leave_no_dump_or_new_snapshot(setup, failure):
     root, env, _, _ = setup
     bad = dict(env)
@@ -166,6 +170,8 @@ def test_real_failures_leave_no_dump_or_new_snapshot(setup, failure):
         bad["DATABASE_URL"] = env["DATABASE_URL"].replace(env["PGPASSWORD"], "wrong-test-password")
     elif failure == "missing_repository":
         bad["RESTIC_REPOSITORY"] = str(root / "does-not-exist")
+    elif failure == "unreachable_repository":
+        bad["RESTIC_REPOSITORY"] = "rest:https://127.0.0.1:1/unreachable"
     else:
         bad["RESTIC_PASSWORD"] = "wrong-restic-password"
     output = execute(command(setup), bad, root, expected=1)
