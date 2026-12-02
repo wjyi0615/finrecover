@@ -6,9 +6,12 @@
 애플리케이션 소스 수정 없이 PostgreSQL 도구와 Restic을 연결하고,
 백업을 실제로 복구할 수 있는지 확인하는 운영 흐름을 목표로 합니다.
 
-**현재 상태: Experimental / Phase 1.** CLI 도움말·버전, 설정 파일 생성,
-YAML 스키마·환경변수 검증, 로컬 도구 준비 상태 확인을 제공합니다.
-백업, 복구, 작업 이력은 아직 구현하지 않았습니다.
+**현재 상태: Experimental / Phase 2.** 설정 검증과 PostgreSQL Custom Format 백업,
+Restic 암호화 저장·서비스별 스냅샷 조회를 제공합니다. 복구·작업 이력은 미구현입니다.
+[백업 설정과 제한사항](docs/backup.md)을 먼저 확인하세요.
+`finrecover backup SERVICE --json`, `finrecover snapshots SERVICE --json`으로 실행합니다.
+Restic 저장소는 운영자가 명시적으로 초기화해야 하며 자동 초기화·삭제는 하지 않습니다.
+시작 시각은 정확한 데이터 복구 시점이 아닙니다.
 운영 데이터 보호 용도로 사용하지 마세요. PyPI에도 배포하지 않았습니다.
 
 ## 개발 환경 실행

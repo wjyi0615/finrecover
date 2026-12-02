@@ -1,0 +1,275 @@
+"""Real tools only. Run inside the disposable Compose environment, never on production."""
+
+import copy
+import fcntl
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+import yaml
+
+from finrecover.config import TEMPLATE
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        os.environ.get("FINRECOVER_INTEGRATION") != "1",
+        reason="opt-in disposable Compose environment required",
+    ),
+]
+
+
+def execute(args, env, cwd, expected=0, timeout=60):
+    result = subprocess.run(args, env=env, cwd=cwd, capture_output=True, timeout=timeout)
+    # Never put raw diagnostics (possibly containing credentials) into pytest failures.
+    assert result.returncode == expected, (
+        f"{Path(args[0]).name}: unexpected exit {result.returncode}"
+    )
+    if Path(args[0]).name == "finrecover":
+        assert not result.stderr, "JSON CLI must not emit raw stderr"
+    return result.stdout
+
+
+@pytest.fixture
+def setup(tmp_path):
+    connection = os.environ["TEST_DATABASE_URL"]
+    uri = urlsplit(connection)
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "PGHOST": uri.hostname,
+        "PGPORT": str(uri.port),
+        "PGUSER": uri.username,
+        "PGPASSWORD": uri.password,
+        "PGDATABASE": uri.path[1:],
+        "PGSSLMODE": "disable",
+        "DATABASE_URL": connection,
+        "RESTIC_REPOSITORY": str(tmp_path / "repository"),
+        "RESTIC_PASSWORD": "disposable-restic-canary",
+        "UNRELATED_SECRET": "never-inherit-canary",
+    }
+    execute(
+        [
+            "psql",
+            "-X",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            "CREATE TABLE IF NOT EXISTS phase2_test (id integer PRIMARY KEY, payload text); "
+            "INSERT INTO phase2_test SELECT n, repeat('synthetic-data-', 100) "
+            "FROM generate_series(1,1000) n "
+            "ON CONFLICT DO NOTHING;",
+        ],
+        env,
+        tmp_path,
+    )
+    # Only the test operator initializes the disposable repository. FinRecover never does.
+    execute(["restic", "init"], env, tmp_path)
+    config = yaml.safe_load(TEMPLATE)
+    config["services"].append({**copy.deepcopy(config["services"][0]), "name": "second-service"})
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config))
+    cli = str(Path(sys.executable).parent / "finrecover")
+    return tmp_path, env, [cli], path
+
+
+def command(setup, operation="backup", service="example-postgres", timeout="30"):
+    root, _, cli, config = setup
+    return [
+        *cli,
+        operation,
+        service,
+        "-c",
+        str(config),
+        "--state-dir",
+        str(root / "state"),
+        "--timeout",
+        timeout,
+        "--json",
+    ]
+
+
+def safe_result(raw, env):
+    for secret in (
+        env["PGPASSWORD"],
+        env["RESTIC_PASSWORD"],
+        env["DATABASE_URL"],
+        env["RESTIC_REPOSITORY"],
+        env["UNRELATED_SECRET"],
+    ):
+        assert secret.encode() not in raw
+    assert b"Traceback" not in raw
+    return json.loads(raw)
+
+
+def test_real_backup_integrity_and_service_snapshots(setup):
+    root, env, _, _ = setup
+    for tool in (["pg_dump", "--version"], ["restic", "version"]):
+        print(execute(tool, env, root).decode().strip())
+    # Observe supported options from the actual installed tools as well as executing them.
+    assert b"--format" in execute(["pg_dump", "--help"], env, root)
+    assert b"--tag" in execute(["restic", "backup", "--help"], env, root)
+    first = safe_result(execute(command(setup), env, root), env)["result"]
+    second = safe_result(execute(command(setup, service="second-service"), env, root), env)[
+        "result"
+    ]
+    assert first["snapshot_id"] != second["snapshot_id"]
+    for service, record in [("example-postgres", first), ("second-service", second)]:
+        listing = safe_result(execute(command(setup, "snapshots", service), env, root), env)
+        assert [s["snapshot_id"] for s in listing["result"]] == [record["snapshot_id"]]
+        dump = execute(["restic", "dump", record["snapshot_id"], "/database.dump"], env, root)
+        manifest = json.loads(
+            execute(["restic", "dump", record["snapshot_id"], "/manifest.json"], env, root)
+        )
+        assert dump[:5] == b"PGDMP"
+        assert len(dump) == record["archive_bytes"] == manifest["archive_bytes"]
+        assert hashlib.sha256(dump).hexdigest() == manifest["archive_sha256"]
+        assert manifest["service"] == service
+        archive = root / "check.dump"
+        archive.write_bytes(dump)
+        assert b"phase2_test" in execute(["pg_restore", "--list", str(archive)], env, root)
+        # Decode the entire archive without connecting/restoring to any database.
+        sql = execute(["pg_restore", "--file=-", str(archive)], env, root)
+        assert b"synthetic-data-" in sql and b"1000\t" in sql
+        assert not (root / "state" / service / "work").exists()
+        assert record["recovery_point"] is None
+        assert record["duration_seconds"] > 0
+        print(
+            "BACKUP_EVIDENCE",
+            json.dumps(
+                {
+                    k: record[k]
+                    for k in (
+                        "service",
+                        "snapshot_id",
+                        "archive_bytes",
+                        "duration_seconds",
+                        "started_at",
+                        "completed_at",
+                    )
+                }
+            ),
+        )
+    execute(["restic", "check", "--read-data"], env, root)
+
+
+@pytest.mark.parametrize(
+    "failure", ["database_auth", "missing_repository", "unreachable_repository", "restic_auth"]
+)
+def test_real_failures_leave_no_dump_or_new_snapshot(setup, failure):
+    root, env, _, _ = setup
+    bad = dict(env)
+    if failure == "database_auth":
+        bad["DATABASE_URL"] = env["DATABASE_URL"].replace(env["PGPASSWORD"], "wrong-test-password")
+    elif failure == "missing_repository":
+        bad["RESTIC_REPOSITORY"] = str(root / "does-not-exist")
+    elif failure == "unreachable_repository":
+        bad["RESTIC_REPOSITORY"] = "rest:https://127.0.0.1:1/unreachable"
+    else:
+        bad["RESTIC_PASSWORD"] = "wrong-restic-password"
+    output = execute(command(setup), bad, root, expected=1)
+    assert safe_result(output, bad)["ok"] is False
+    assert not (root / "state/example-postgres/work").exists()
+    assert json.loads(execute(["restic", "--json", "snapshots"], env, root)) == []
+    if failure == "missing_repository":
+        assert not (root / "does-not-exist").exists()
+
+
+def wait_for(predicate, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.05)
+    pytest.fail("Timed out waiting for test synchronization")
+
+
+def lock_held(path):
+    if not path.exists():
+        return False
+    with path.open("rb") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
+
+
+@pytest.mark.parametrize("termination", ["timeout", "sigterm"])
+def test_real_timeout_overlap_and_cleanup(setup, termination):
+    root, env, _, _ = setup
+    # Hold a real PostgreSQL relation lock so pg_dump waits instead of completing.
+    blocker = subprocess.Popen(
+        [
+            "psql",
+            "-X",
+            "-c",
+            "BEGIN; LOCK TABLE phase2_test IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(30);",
+        ],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    process = None
+    try:
+
+        def table_locked():
+            raw = execute(
+                [
+                    "psql",
+                    "-X",
+                    "-At",
+                    "-c",
+                    "SELECT count(*) FROM pg_locks WHERE relation='phase2_test'::regclass "
+                    "AND mode='AccessExclusiveLock' AND granted",
+                ],
+                env,
+                root,
+            )
+            return raw.strip() == b"1"
+
+        wait_for(table_locked)
+        process = subprocess.Popen(
+            command(setup, timeout="1" if termination == "timeout" else "20"),
+            env=env,
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        wait_for(lambda: lock_held(root / "state/example-postgres/backup.lock"))
+        if termination == "sigterm":
+            duplicate = execute(command(setup), env, root, expected=1)
+            assert "still running" in safe_result(duplicate, env)["messages"][0]
+            process.send_signal(signal.SIGTERM)
+        out, err = process.communicate(timeout=10)
+        assert process.returncode == 1
+        assert not err
+        assert safe_result(out, env)["ok"] is False
+        assert not (root / "state/example-postgres/work").exists()
+        assert not lock_held(root / "state/example-postgres/backup.lock")
+        assert json.loads(execute(["restic", "--json", "snapshots"], env, root)) == []
+    finally:
+        if process and process.poll() is None:
+            process.kill()
+            process.wait()
+        blocker.terminate()
+        blocker.wait()
+        # A killed psql may leave its backend query until socket activity resumes.
+        execute(
+            [
+                "psql",
+                "-X",
+                "-c",
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE pid <> pg_backend_pid() AND query LIKE 'BEGIN; LOCK TABLE phase2_test%';",
+            ],
+            env,
+            root,
+        )

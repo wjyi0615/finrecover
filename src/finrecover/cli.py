@@ -137,3 +137,93 @@ def doctor(
             "and recovery safety were not tested."
         )
     raise typer.Exit(0 if ready else 1)
+
+
+def execute_backup_command(
+    command: str,
+    service_name: str,
+    config: Path,
+    state_dir: Path | None,
+    timeout: float,
+    as_json: bool,
+) -> None:
+    import math
+    import signal
+
+    from finrecover.backup import backup_service, list_snapshots
+    from finrecover.process import OperationError
+
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        if not math.isfinite(timeout):
+            raise ConfigError(["Timeout must be a finite number of seconds."])
+        settings = load_config(config)
+        service = next((s for s in settings.services if s.name == service_name), None)
+        if service is None:
+            raise ConfigError(
+                ["Unknown service; select a service name declared in the configuration."]
+            )
+        state = (state_dir or Path.home() / ".local/state/finrecover").absolute()
+        if command == "backup":
+            result = backup_service(settings, service, state, timeout)
+        else:
+            result = list_snapshots(settings, service, state, timeout)
+        if as_json:
+            typer.echo(json.dumps({"command": command, "ok": True, "result": result}))
+        else:
+            # Only curated output, never repository paths/credentials/raw tool messages.
+            typer.echo(json.dumps(result, indent=2))
+    except ConfigError as exc:
+        report(command, False, exc.messages, as_json)
+        raise typer.Exit(2) from None
+    except OperationError as exc:
+        report(command, False, [str(exc)], as_json)
+        raise typer.Exit(1) from None
+    except OSError:
+        report(
+            command,
+            False,
+            ["Local I/O failed; check private state permissions and free disk space."],
+            as_json,
+        )
+        raise typer.Exit(1) from None
+    except KeyboardInterrupt:
+        report(command, False, ["Operation interrupted; backup success is unconfirmed."], as_json)
+        raise typer.Exit(1) from None
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+@app.command()
+def backup(
+    service: str,
+    config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
+    state_dir: Annotated[
+        Path | None, typer.Option(help="Private controller state directory.")
+    ] = None,
+    timeout: Annotated[
+        float, typer.Option(min=0.1, max=86400, help="Seconds per external process.")
+    ] = 3600,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Back up a PostgreSQL service to an already initialized Restic repository."""
+    execute_backup_command("backup", service, config, state_dir, timeout, as_json)
+
+
+@app.command()
+def snapshots(
+    service: str,
+    config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
+    state_dir: Annotated[
+        Path | None, typer.Option(help="Private controller state directory.")
+    ] = None,
+    timeout: Annotated[
+        float, typer.Option(min=0.1, max=86400, help="Seconds per external process.")
+    ] = 60,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """List curated snapshot IDs and timestamps for one configured service."""
+    execute_backup_command("snapshots", service, config, state_dir, timeout, as_json)

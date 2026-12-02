@@ -75,3 +75,21 @@ jobs:
         run: |
           uv export --locked --all-groups --no-emit-project --format requirements-txt --output-file "$RUNNER_TEMP/requirements.txt"
           uv run --locked pip-audit --strict --disable-pip -r "$RUNNER_TEMP/requirements.txt"
+
+  integration:
+    name: PostgreSQL and Restic / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run disposable Compose integration tests
+        run: docker compose -p finrecover-test -f tests/integration/compose.yaml up --build --abort-on-container-exit --exit-code-from tests
+      - name: Remove disposable containers
+        if: always()
+        run: docker compose -p finrecover-test -f tests/integration/compose.yaml down --volumes --remove-orphans

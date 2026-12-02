@@ -1,0 +1,26 @@
+services:
+  postgres:
+    image: postgres:15-bookworm
+    environment:
+      POSTGRES_USER: testuser
+      POSTGRES_PASSWORD: disposable-test-only
+      POSTGRES_DB: testdb
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U testuser -d testdb"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  tests:
+    build:
+      context: ../..
+      dockerfile: tests/integration/Dockerfile
+    environment:
+      FINRECOVER_INTEGRATION: "1"
+      TEST_DATABASE_URL: postgresql://testuser:disposable-test-only@postgres:5432/testdb?sslmode=disable
+    tmpfs:
+      - /scratch:mode=1777,size=256m
+    depends_on:
+      postgres:
+        condition: service_healthy
