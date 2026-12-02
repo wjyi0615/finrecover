@@ -288,3 +288,9 @@ The final seven design cases also passed together. For the unchanged 2,158-byte
 fixture, the pg_restore process took 0.0105 s and the separate read-only
 comparison took 0.0069 s in one run. The other two restored fixtures reported
 the expected data-only and schema-only differences.
+
+The commit-race trial also stops the disposable PostgreSQL server immediately
+after quarantine and starts it on the same data directory. It checks for a new
+postmaster start time, the same database OID with connections disabled, and
+rejection of the old login. This covers crash recovery after the fence committed.
+A host or watchdog failure before fencing completes remains an open condition.

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 from fixture_verification import EVIDENCE
-from probe_recovery import disposable_clusters, sql
+from probe_recovery import disposable_clusters, run, sql
 from producer_receipt import check_fixture_signature, dump_source_snapshot
 
 from finrecover.artifact import verified_archive
@@ -450,3 +450,16 @@ def test_quarantine_live_writer(loss):
             assert writer.returncode != 0
         sql(loader, "SELECT 1", error="not currently accepting connections")
         assert sql(target, "SELECT count(*) FROM pg_stat_activity WHERE datname='trial'") == "0"
+
+        if loss == "commit_race":
+            # Crash only the disposable server after fencing has completed.
+            before = sql(target, "SELECT pg_postmaster_start_time()")
+            database = "SELECT oid, datallowconn FROM pg_database WHERE datname='trial'"
+            closed_db = sql(target, database)
+            assert closed_db.endswith("|f")
+            data = Path(tmp) / "target"
+            run(["pg_ctl", "-D", data, "-m", "immediate", "-w", "stop"], target)
+            run(["pg_ctl", "-D", data, "-l", data / "log", "-w", "start"], target)
+            assert sql(target, "SELECT pg_postmaster_start_time()") != before
+            assert sql(target, database) == closed_db
+            sql(loader, "SELECT 1", error="not currently accepting connections")
