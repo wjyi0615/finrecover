@@ -13,7 +13,8 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import pytest
-from probe_recovery import disposable_clusters, run, sql
+from probe_recovery import disposable_clusters, sql
+from producer_receipt import check_producer_signature, dump_source_snapshot
 
 from finrecover.artifact import verified_archive
 from finrecover.config import TEMPLATE, parse_config
@@ -121,6 +122,33 @@ def advisory_lease_loss(admin, loader):
     assert sql(admin, "SELECT id FROM a_first") == "33"
 
 
+def fence_trial_database(target, loader):
+    # Only the external test bootstrap holds the administrative connection to postgres.
+    session = ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"]
+    with client(session, {**loader, "PGAPPNAME": "stale_fixture"}, subprocess.PIPE) as writer:
+        writer.stdin.write(b"BEGIN; INSERT INTO public.a_first VALUES(34);\n")
+        writer.stdin.flush()
+        wait_for_session(
+            target,
+            "datname='trial' AND application_name='stale_fixture' AND state='idle in transaction'",
+        )
+        sql(target, "ALTER DATABASE trial ALLOW_CONNECTIONS false")
+        sql(loader, "SELECT 1", error="not currently accepting connections")
+        assert (
+            sql(
+                target,
+                "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity "
+                "WHERE datname='trial'",
+            )
+            == "t"
+        )
+        writer.communicate(b"COMMIT;\n", timeout=5)
+        assert writer.returncode != 0
+    assert sql(target, "SELECT count(*) FROM pg_stat_activity WHERE datname='trial'") == "0"
+    assert sql(target, "SELECT datallowconn FROM pg_database WHERE datname='trial'") == "f"
+    sql(loader, "SELECT 1", error="not currently accepting connections")
+
+
 def test_verified_fixture_and_authorization_boundary(monkeypatch):
     assert os.geteuid() != 0 and __debug__
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="fr33-") as tmp, ExitStack() as stack:
@@ -133,7 +161,7 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch):
             "INSERT INTO sample VALUES(7)",
         )
         dump = root / "database.dump"
-        run(["pg_dump", "-Fc", "--no-password", "-f", dump], source)
+        source_identity = dump_source_snapshot(source, dump)
         run_id = uuid.uuid4().hex
         with dump.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -171,6 +199,15 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch):
         tags = f"finrecover,service:{service},run:{run_id}"
         restic("backup", "--tag", tags, "--", "database.dump", "manifest.json")
         snapshot = json.loads(restic("--json", "snapshots", "--tag", tags))[0]["id"]
+        receipt = {
+            "service": service,
+            "run_id": run_id,
+            "snapshot_id": snapshot,
+            "archive_sha256": digest,
+            "source": source_identity,
+            "profile": "synthetic-two-tables-v1",
+        }
+        check_producer_signature(root, receipt)
         dump.unlink()
         # Even a retrievable snapshot and a working destination do not authorize CLI writes.
         cli = subprocess.run(
@@ -214,6 +251,9 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch):
             interrupted_trials(admin, loader, args, archive)
         operation_start = time.monotonic()
         with verified_archive(config, service, snapshot, root / "state") as archive:
+            assert hashlib.file_digest(archive, "sha256").hexdigest() == receipt["archive_sha256"]
+            archive.seek(0)
+            assert os.lseek(archive.fileno(), 0, os.SEEK_CUR) == 0
             # The fixture is authorized by construction only inside this disposable experiment.
             start = time.monotonic()
             subprocess.run(
@@ -227,6 +267,8 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch):
             )
             restore_seconds = time.monotonic() - start
         assert archive.closed
+        assert sql(admin, "SELECT to_regclass('public.after_export') IS NULL") == "t"
+        assert sql(source, "SELECT to_regclass('public.after_export') IS NOT NULL") == "t"
         query = "SELECT id FROM public.sample ORDER BY id"
         assert sql(source, query) == sql(admin, query) == "7"
         assert (
@@ -243,4 +285,5 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch):
         )
 
         advisory_lease_loss(admin, loader)
+        fence_trial_database(target, loader)
         assert sql(source, "SELECT count(*) FROM a_first") == "0"

@@ -24,3 +24,11 @@ restricted login and protected route. Its clock covers pg_restore start through
 confirmed completion. Keep download, independent outcome checks and application
 readiness separate. Infrastructure owns quarantine and disposal; the worker has
 no bootstrap credentials or cleanup authority.
+
+For local qualification, collect source identity in the transaction exporting
+the pg_dump snapshot. Finalize the detached receipt after the repository
+assigns its full snapshot ID. This avoids a receipt inside a snapshot referring
+to its own future ID. The local trial uses a service-scoped OpenSSH signing
+principal and an independent allowed-signers file. No signer, trust roots or
+provider have been enrolled for product use. The fixture profile describes
+only the two tables constructed by the trial.

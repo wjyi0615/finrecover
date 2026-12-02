@@ -223,3 +223,30 @@ row 7 and its primary key, and the interrupted transactions left no fixture
 tables. In the advisory-lock experiment the existing writer committed after the
 controller lost the lock. The full local suite passed 194 tests, including ten
 integration tests. These timings apply only to this fixture.
+
+### Local 3.3 producer and fencing trials
+
+The opt-in trial also needs OpenSSH with `ssh-keygen -Y sign` and `-Y verify`.
+The source session opens a read-only repeatable-read transaction, reads the
+PostgreSQL system identifier and database OID/name, and exports its snapshot.
+The session stays open until pg_dump finishes importing and using that snapshot.
+A table created through a second connection after export exists on the source
+and is absent from the restored fixture.
+
+After Restic returns the full snapshot ID, the trial signs a detached receipt
+with an ephemeral Ed25519 key. Its fields bind the service, run ID, snapshot ID,
+archive SHA-256, captured source identity and fixture profile. Verification uses
+a separate service-scoped allowed-signers file and signature namespace. It
+exercises an unlisted signer, modified fields and a revoked key. These keys
+share the test OS account. Operating the signing service, protecting the trust
+policy and approving archive contents remain prerequisites for a real enrollment.
+
+At the end of the trial, a bootstrap connection to the maintenance database
+closes the dedicated target database to new connections, then terminates its
+remaining backend and waits for termination. An already connected writer with
+an open transaction cannot acknowledge a subsequent commit. The test checks
+that no target sessions remain and leaves connections disabled. This exercises
+the fencing action after the decision to quarantine. Automatic detection of
+lease loss, authority over the entire instance and prevention of route changes
+still need an independent provider. A commit already in flight at the decision
+boundary has an unknown outcome and requires quarantine.

@@ -1,5 +1,5 @@
 FROM python:3.13-slim-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends postgresql-15 restic \
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql-15 restic openssh-client \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY . .
