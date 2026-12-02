@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -168,7 +169,7 @@ def verified_archive(
             if archive.tell() != size or digest.hexdigest() != expected:
                 raise OperationError("Archive size or SHA-256 mismatch.")
             archive.seek(0)
-            if archive.read(5) != b"PGDMP":
+            # Positional read keeps both Python and child-process stdin at byte zero.
+            if os.pread(archive.fileno(), 5, 0) != b"PGDMP":
                 raise OperationError("Expected a PostgreSQL custom archive.")
-            archive.seek(0)
             yield archive

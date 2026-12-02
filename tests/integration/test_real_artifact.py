@@ -62,6 +62,7 @@ def test_real_stream_and_corrupt_manifest(tmp_path, monkeypatch):
                     pytest.fail("corrupt file exposed")
         else:
             with verified_archive(config, service, ident, state) as stream:
+                assert os.lseek(stream.fileno(), 0, os.SEEK_CUR) == 0
                 assert stat.S_IMODE(os.fstat(stream.fileno()).st_mode) == 0o600
                 assert (
                     hashlib.file_digest(stream, "sha256").hexdigest() == manifest["archive_sha256"]
