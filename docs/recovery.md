@@ -183,3 +183,43 @@ This check assumes a trusted Restic repository and writer. It establishes
 artifact integrity and consistency of metadata. Source identity at backup time,
 independent data expectations and the exclusive destination lease remain the
 3.1 prerequisites for a DB restore.
+
+### Phase 3.3 admission decision
+
+**Product restore is disabled.** The default CLI rejects a restore request
+before reading its configuration or contacting PostgreSQL. There is no override.
+Issue #7 tracks independent backup-time producer/source evidence, archive-profile
+approval, authenticated target enrollment and an enforceable lease covering
+route continuity and commit. [ADR 0004](decisions/0004-restore-authorization.md)
+lists the concrete evidence each authority must supply. Phase 3.2 accepts
+self-consistent repository metadata and does not issue these authorizations.
+
+The opt-in real-tool trial uses a private repository, independently initialized
+clusters, a locally generated two-table fixture and a restricted target role.
+It removes the named dump before using the verified open file as pg_restore
+stdin. It checks an independent target row and primary key and rereads the
+source fixture. A conflicting uncommitted table creation holds pg_restore
+inside its transaction for the client-timeout and server-cancellation tests.
+After timeout, test bootstrap terminates any remaining restore backend before
+checking rollback. A separate trial releases a controller advisory lock while
+a writer is in a transaction and checks whether that writer can still commit.
+This controlled writer is test fault injection. In production, admitting it
+would violate the lease before restore starts.
+
+Run as a non-root user with PostgreSQL 15 server/client binaries and Restic on
+PATH: `FINRECOVER_RESTORE_PROBE=1 uv run --locked pytest -qs tests/design/test_restore_boundary.py`.
+The trial reports pg_restore wall time (including client startup and exit) and
+elapsed time from archive lookup through independent reads. Provisioning, backup
+creation and service startup are outside both measurements.
+
+Enabling Phase 3.4 also requires a sealed, lease-bound target and trusted schema
+and data expectations captured at the dump's consistent snapshot. The fixture
+assertions do not supply such evidence for an operator's backup.
+
+On macOS ARM64 with PostgreSQL 15.20, Restic 0.14.0 and Python 3.13.10, the
+2,158-byte fixture took 0.0960 s in pg_restore and 2.7708 s from lookup through
+the independent reads in one trial. The source row remained 7, the target had
+row 7 and its primary key, and the interrupted transactions left no fixture
+tables. In the advisory-lock experiment the existing writer committed after the
+controller lost the lock. The full local suite passed 194 tests, including ten
+integration tests. These timings apply only to this fixture.
