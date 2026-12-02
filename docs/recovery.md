@@ -250,3 +250,41 @@ the fencing action after the decision to quarantine. Automatic detection of
 lease loss, authority over the entire instance and prevention of route changes
 still need an independent provider. A commit already in flight at the decision
 boundary has an unknown outcome and requires quarantine.
+
+### 3.3 lease loss and 3.4 recovery verification in the local trial
+
+A separate bootstrap process watches the controller's pipe for EOF and imposes
+a deadline. Killing the controller or reaching the deadline while it is alive
+causes bootstrap to close the fixture database and evict existing sessions.
+The commit-race case sends COMMIT near controller death and requires quarantine
+regardless of which operation wins. An unacknowledged commit remains ambiguous.
+Each case allocates a fresh target. A failed or killed watchdog, host failure,
+privileged neighbors and socket-route replacement are outside this enforcement.
+
+For the two-table int4 fixture, the producer reads column order, types,
+nullability, constraints, row counts and ordered SHA-256 values in the
+transaction that exports the pg_dump snapshot. Each nullable integer contributes
+a presence byte and, when present, four network-order bytes. These aggregate
+queries operate on tiny fixtures. Expectations are part of the signed backup
+receipt. A separate temporary enrollment key binds the fixture target cluster,
+database OID/name, login names, service, full snapshot ID, digest and run ID.
+
+After pg_restore exits, bootstrap disables the writer login and checks for
+remaining target sessions. A fresh SELECT-only login reads the target identity
+and observations in one read-only repeatable-read transaction with a fixed
+catalog search path. Tests compare the clean result, a changed value with
+unchanged count, and an added column. All three cases use actual restored data.
+The DB restore interval and the subsequent verification interval are recorded
+separately. Neither interval measures application readiness.
+
+These are local tests under one OS account with trusted test bootstrap.
+Production restore and verify still require externally enrolled authorities,
+enforced archive admission, protected routes, durable lease fencing and a
+sealed target bound to a real authorized run. In the verification trial the watcher is armed before the database opens,
+stays active through restore and comparison, and closes admission on exit.
+
+A native PostgreSQL 15.20 / Restic 0.14.0 run on macOS ARM64 passed 200 tests.
+The final seven design cases also passed together. For the unchanged 2,158-byte
+fixture, the pg_restore process took 0.0105 s and the separate read-only
+comparison took 0.0069 s in one run. The other two restored fixtures reported
+the expected data-only and schema-only differences.
