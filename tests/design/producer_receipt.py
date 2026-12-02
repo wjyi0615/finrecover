@@ -5,6 +5,7 @@ import os
 import selectors
 import subprocess
 
+from fixture_verification import EVIDENCE
 from probe_recovery import sql
 
 
@@ -20,8 +21,10 @@ def dump_source_snapshot(source, dump):
         try:
             exporter.stdin.write(
                 b"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+                b"SET LOCAL search_path = pg_catalog;\n"
                 b"SELECT json_build_object('system_id', system_identifier::text, "
                 b"'database_oid', oid, 'database_name', datname, "
+                b"'expected', (" + EVIDENCE.encode() + b"), "
                 b"'snapshot', pg_export_snapshot()) FROM pg_control_system(), "
                 b"pg_database WHERE datname=current_database();\n"
             )
@@ -57,11 +60,13 @@ def dump_source_snapshot(source, dump):
                 exporter.kill()
 
 
-def check_producer_signature(root, receipt):
+def check_fixture_signature(root, receipt, authority):
+    root = root / authority
+    root.mkdir(mode=0o700)
     # One-use integration-test keys. Trust policy is external to the Restic snapshot.
     env = {"HOME": str(root), "PATH": os.environ["PATH"], "LC_ALL": "C"}
-    namespace = "finrecover-backup-receipt-v1"
-    principal = "backup/" + receipt["service"]
+    namespace = f"finrecover-{authority}-receipt-v1"
+    principal = authority + "/" + receipt["service"]
 
     def keygen(*args, data=b"", check=True):
         return subprocess.run(

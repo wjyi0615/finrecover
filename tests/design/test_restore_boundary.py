@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import multiprocessing
 import os
 import secrets
 import subprocess
@@ -13,8 +14,9 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import pytest
+from fixture_verification import EVIDENCE
 from probe_recovery import disposable_clusters, sql
-from producer_receipt import check_producer_signature, dump_source_snapshot
+from producer_receipt import check_fixture_signature, dump_source_snapshot
 
 from finrecover.artifact import verified_archive
 from finrecover.config import TEMPLATE, parse_config
@@ -149,7 +151,8 @@ def fence_trial_database(target, loader):
     sql(loader, "SELECT 1", error="not currently accepting connections")
 
 
-def test_verified_fixture_and_authorization_boundary(monkeypatch):
+@pytest.mark.parametrize("damage", ["none", "same_count", "schema"])
+def test_verified_fixture_and_authorization_boundary(monkeypatch, damage):
     assert os.geteuid() != 0 and __debug__
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="fr33-") as tmp, ExitStack() as stack:
         root = Path(tmp)
@@ -204,10 +207,11 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch):
             "run_id": run_id,
             "snapshot_id": snapshot,
             "archive_sha256": digest,
+            "expected": source_identity.pop("expected"),
             "source": source_identity,
             "profile": "synthetic-two-tables-v1",
         }
-        check_producer_signature(root, receipt)
+        check_fixture_signature(root, receipt, "backup")
         dump.unlink()
         # Even a retrievable snapshot and a working destination do not authorize CLI writes.
         cli = subprocess.run(
@@ -233,10 +237,28 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch):
             target,
             "REVOKE ALL ON DATABASE trial FROM PUBLIC; GRANT CONNECT ON DATABASE trial TO loader",
         )
+        lease_watcher = stack.enter_context(held_lease(target))
         sql(target, "ALTER DATABASE trial ALLOW_CONNECTIONS true")
         admin = {**target, "PGDATABASE": "trial"}
         sql(admin, "GRANT CREATE ON SCHEMA public TO loader")
         loader = {**admin, "PGUSER": "loader", "PGAPPNAME": "restore_trial"}
+        target_identity = (
+            "SELECT json_build_array(system_identifier::text, "
+            "oid::text, datname) FROM pg_catalog.pg_control_system(), "
+            "pg_catalog.pg_database WHERE datname=current_database()"
+        )
+        enrollment = {
+            "service": service,
+            "run": run_id,
+            "snapshot": snapshot,
+            "digest": digest,
+            "target": json.loads(sql(admin, target_identity)),
+            "reader": "verifier",
+            "writer": "loader",
+        }
+        assert enrollment["target"][0] != source_identity["system_id"]
+        assert json.loads(sql(loader, target_identity)) == enrollment["target"]
+        check_fixture_signature(root, enrollment, "enrollment")
         args = [
             "pg_restore",
             "--single-transaction",
@@ -284,6 +306,147 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch):
             f"{time.monotonic() - operation_start:.4f}s; archive {manifest['archive_bytes']} bytes"
         )
 
-        advisory_lease_loss(admin, loader)
-        fence_trial_database(target, loader)
-        assert sql(source, "SELECT count(*) FROM a_first") == "0"
+        if damage == "same_count":
+            sql(loader, "UPDATE public.sample SET id=8 WHERE id=7")
+        if damage == "schema":
+            sql(loader, "ALTER TABLE public.sample ADD COLUMN extra integer")
+        sql(
+            target,
+            "CREATE ROLE verifier LOGIN; ALTER ROLE loader NOLOGIN; "
+            "GRANT CONNECT ON DATABASE trial TO verifier",
+        )
+        sql(admin, "GRANT SELECT ON public.a_first, public.sample TO verifier")
+        sql(loader, "SELECT 1", error="not permitted to log in")
+        assert sql(target, "SELECT count(*) FROM pg_stat_activity WHERE datname='trial'") == "0"
+        reader = {**admin, "PGUSER": "verifier"}
+        sql(reader, "INSERT INTO public.sample VALUES(9)", error="permission denied")
+        started = time.monotonic()
+        actual = json.loads(
+            sql(
+                reader,
+                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; "
+                "SET LOCAL search_path=pg_catalog; SELECT json_build_object('target', ("
+                + target_identity
+                + "), 'role', current_user, 'observed', ("
+                + EVIDENCE
+                + ")); COMMIT",
+            )
+        )
+        assert actual["target"] == enrollment["target"] and actual["role"] == enrollment["reader"]
+        assert (
+            enrollment["run"] == receipt["run_id"]
+            and enrollment["snapshot"] == receipt["snapshot_id"]
+        )
+        differences = {
+            key
+            for key in receipt["expected"]
+            if actual["observed"][key] != receipt["expected"][key]
+        }
+        assert (
+            differences == {"none": set(), "same_count": {"sample"}, "schema": {"columns"}}[damage]
+        )
+        assert lease_watcher.is_alive()
+        print(f"Verification {damage}: {time.monotonic() - started:.4f}s")
+        assert sql(source, query) == "7"
+
+
+def watch_lease(target, receiver, ready, lifetime):
+    # A separate test bootstrap process owns the maintenance connection.
+    ready.set()
+    # EOF, unexpected input, or timeout all require quarantine.
+    receiver.poll(lifetime)
+    receiver.close()
+    sql(target, "ALTER DATABASE trial ALLOW_CONNECTIONS false")
+    sql(target, "SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity WHERE datname='trial'")
+
+
+@contextmanager
+def held_lease(target):
+    ctx = multiprocessing.get_context("spawn")
+    receiver, controller = ctx.Pipe(duplex=False)
+    ready = ctx.Event()
+    watcher = ctx.Process(target=watch_lease, args=(target, receiver, ready, 120))
+    with receiver, controller:
+        watcher.start()
+        try:
+            assert ready.wait(8)
+            yield watcher
+        finally:
+            controller.close()
+            watcher.join(8)
+            if watcher.is_alive():
+                watcher.kill()
+                watcher.join(5)
+            assert watcher.exitcode == 0
+            assert sql(target, "SELECT datallowconn FROM pg_database WHERE datname='trial'") == "f"
+
+
+@pytest.mark.parametrize("loss", ["death", "expiry", "commit_race", "manual"])
+def test_quarantine_live_writer(loss):
+    assert os.geteuid() != 0 and __debug__
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="frlease-") as tmp, ExitStack() as stack:
+        _, _, target = disposable_clusters(Path(tmp), stack)
+        sql(target, "CREATE DATABASE trial TEMPLATE template0 ALLOW_CONNECTIONS false")
+        sql(
+            target,
+            "CREATE ROLE loader LOGIN; REVOKE ALL ON DATABASE trial FROM PUBLIC; "
+            "GRANT CONNECT ON DATABASE trial TO loader",
+        )
+        sql(target, "ALTER DATABASE trial ALLOW_CONNECTIONS true")
+        admin = {**target, "PGDATABASE": "trial"}
+        loader = {**admin, "PGUSER": "loader"}
+        sql(admin, "CREATE TABLE public.a_first(id integer); GRANT ALL ON public.a_first TO loader")
+        if loss == "manual":
+            advisory_lease_loss(admin, loader)
+            fence_trial_database(target, loader)
+            return
+        with client(
+            ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"],
+            {**loader, "PGAPPNAME": "stale_fixture"},
+            subprocess.PIPE,
+        ) as writer:
+            writer.stdin.write(b"BEGIN; INSERT INTO public.a_first VALUES(34);\n")
+            writer.stdin.flush()
+            wait_for_session(
+                target, "application_name='stale_fixture' AND state='idle in transaction'"
+            )
+            ctx = multiprocessing.get_context("spawn")
+            rx, tx = ctx.Pipe(duplex=False)
+            with (
+                rx,
+                tx,
+                subprocess.Popen(
+                    [sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+                    env={"PATH": os.defpath},
+                    pass_fds=(tx.fileno(),),
+                ) as controller,
+            ):
+                try:
+                    tx.close()
+                    ready = ctx.Event()
+                    watcher = ctx.Process(
+                        target=watch_lease, args=(target, rx, ready, 1 if loss == "expiry" else 20)
+                    )
+                    watcher.start()
+                    try:
+                        assert ready.wait(8)
+                        if loss in {"death", "commit_race"}:
+                            controller.kill()
+                            if loss == "commit_race":
+                                writer.stdin.write(b"COMMIT;\n")
+                                writer.stdin.flush()
+                            controller.wait(timeout=3)
+                        watcher.join(8)
+                        assert watcher.exitcode == 0
+                        if loss == "expiry":
+                            assert controller.poll() is None
+                    finally:
+                        if watcher.is_alive():
+                            watcher.kill()
+                        watcher.join(5)
+                finally:
+                    controller.kill()
+            writer.communicate(b"SELECT 1;\n" if loss == "commit_race" else b"COMMIT;\n", timeout=5)
+            assert writer.returncode != 0
+        sql(loader, "SELECT 1", error="not currently accepting connections")
+        assert sql(target, "SELECT count(*) FROM pg_stat_activity WHERE datname='trial'") == "0"
