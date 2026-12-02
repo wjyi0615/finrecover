@@ -162,10 +162,14 @@ def backup_service(config: Config, service: Service, state: Path, timeout: float
         # The inherited flock prevents reclamation while an orphan tool still runs.
         if work.is_symlink():
             raise OperationError("Unsafe temporary directory; manual inspection required.")
+        marker = work / ".finrecover-work-v1"
         if work.exists():
+            if marker.is_symlink() or not marker.is_file():
+                raise OperationError("Refusing to remove an unrecognized work directory.")
             shutil.rmtree(work)
         work.mkdir(mode=0o700)
         try:
+            marker.touch(mode=0o600, exist_ok=False)
             pg_env = postgres_environment(required_env(service.connection_env), work)
             restic_env = restic_environment(config, work)
             started, timer, run_id = utc_now(), time.monotonic(), uuid.uuid4().hex

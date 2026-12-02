@@ -81,7 +81,9 @@ must use the same state directory/user; distributed locking is not provided.
 Children inherit the lock descriptor: an orphaned tool keeps the lock after the
 CLI is killed. SIGINT/SIGTERM and normal failures kill/reap the process group before
 cleanup. SIGKILL, machine crash or power loss cannot run cleanup; the next backup,
-only after obtaining the lock, removes the service's stale `work` directory.
+only after obtaining the lock, removes the service's stale `work` directory if it
+contains FinRecover's workspace marker. An unmarked directory is preserved for
+manual inspection, including after a crash before the marker was written.
 Do not place user files there or remove active lock files. Disk-full/permission
 failures can prevent cleanup and return an I/O error. Plaintext remains private,
 but secure physical erasure is not guaranteed.

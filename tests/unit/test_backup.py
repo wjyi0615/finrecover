@@ -216,3 +216,38 @@ def test_unconfirmed_snapshot_never_succeeds(settings, tmp_path, monkeypatch, fa
     with pytest.raises(OperationError, match="unconfirmed"):
         backup_service(settings, settings.services[0], tmp_path / "state", 1)
     assert not (tmp_path / "state/example-postgres/work").exists()
+
+
+def test_preexisting_work_directory_is_preserved(settings, tmp_path):
+    state = tmp_path / "state"
+    service = settings.services[0]
+    with service_lock(state, service.name) as (directory, _):
+        work = directory / "work"
+        work.mkdir(mode=0o700)
+        existing = work / "operator-data"
+        existing.write_bytes(b"preserve")
+    with pytest.raises(OperationError, match="unrecognized"):
+        backup_service(settings, service, state, 1)
+    assert existing.read_bytes() == b"preserve"
+
+
+def test_retry_reclaims_marked_workspace(settings, tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    service = settings.services[0]
+    work = state / service.name / "work"
+
+    def interrupted_cleanup(path):
+        raise OSError("simulated cleanup interruption")
+
+    def failed_dump(*args):
+        raise OperationError("dump failed")
+
+    monkeypatch.setattr("finrecover.backup.run_tool", failed_dump)
+    with monkeypatch.context() as patch:
+        patch.setattr("finrecover.backup.shutil.rmtree", interrupted_cleanup)
+        with pytest.raises(OSError, match="cleanup interruption"):
+            backup_service(settings, service, state, 1)
+    assert (work / "pgpass").exists()
+    with pytest.raises(OperationError, match="dump failed"):
+        backup_service(settings, service, state, 1)
+    assert not work.exists()
