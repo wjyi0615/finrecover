@@ -163,3 +163,23 @@ checksum-verified upstream source. Three real local servers exercised these case
 The experiment used a locally generated trusted custom archive. Live Restic
 retrieval, OS-level lease fencing, large archives and recovery timing remain for
 the later implementation and integration gates.
+
+### Phase 3.2 implementation
+
+`artifact.verified_archive(config, service, full_id, state)` is an internal context
+manager. It checks the exact snapshot ID in both lookup and inventory, requires
+the three Phase 2 tags, and accepts only the regular files /manifest.json and
+/database.dump. Manifest v1 has a 64 KiB cap. Its service, run ID, declared size,
+UTC timestamps and SHA-256 must satisfy the producer contract.
+
+Archive stdout goes to a private temporary file and incremental hash in 64 KiB
+chunks. The 4 MiB diagnostic budget still applies to archive stderr and to
+metadata commands. A separate 32 GiB per-archive cap can be lowered by the
+caller; the operator must provision free space for concurrent operations.
+Only a successful download with matching byte count, digest and PGDMP signature
+yields the rewound open file. Consume it inside the context; exit closes it.
+
+This check assumes a trusted Restic repository and writer. It establishes
+artifact integrity and consistency of metadata. Source identity at backup time,
+independent data expectations and the exclusive destination lease remain the
+3.1 prerequisites for a DB restore.

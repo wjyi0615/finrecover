@@ -5,6 +5,7 @@ import selectors
 import signal
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -20,8 +21,10 @@ def run_tool(
     stage: str,
     lock_fd: int | None = None,
     output_limit: int = 4 * 1024 * 1024,
+    *,
+    stdout_chunk: Callable[[bytes], None] | None = None,
 ) -> bytes:
-    """Drain both pipes within one byte budget; kill/reap the process group on exit."""
+    """Bound captured output. An optional separately bounded sink receives stdout chunks."""
     try:
         process = subprocess.Popen(
             command,
@@ -54,6 +57,9 @@ def run_tool(
                     chunk = os.read(key.fileobj.fileno(), 65536)
                     if not chunk:
                         selector.unregister(key.fileobj)
+                        continue
+                    if key.fileobj is process.stdout and stdout_chunk is not None:
+                        stdout_chunk(chunk)
                         continue
                     total += len(chunk)
                     if total > output_limit:
