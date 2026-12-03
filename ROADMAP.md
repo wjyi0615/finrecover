@@ -16,32 +16,31 @@ The Phase 0 scaffold is tracked in [Issue #1](https://github.com/wjyi0615/finrec
 | 0.7.0 | Intelligent Operations | Read-only analysis, evidence-backed runbook suggestions and approved actions |
 | 1.0.0 Stable | Verified operations | Security, compatibility, stability, upgrade and user documentation validated |
 
-## Current delivery sequence
+## Phase 5 — Recovery Core
 
-1. Phase 0 PR #2 merged after explicit maintainer approval; scaffold CI passed.
-2. Phase 1 PR #4 merged after explicit approval, including scalar-error fixes and passing CI.
-3. Phase 2 [Issue #5](https://github.com/wjyi0615/finrecover/issues/5): PostgreSQL
-   custom archives, Restic upload/listing and local per-service locking on
-   `feat/postgres-restic-backup`. Issue records verification and remaining work.
-4. Phase 2 PR #6 merged. Phase 3 restore work is tracked in [Issue #7](https://github.com/wjyi0615/finrecover/issues/7)
-   on `feat/safe-postgres-restore`. See [recovery design](docs/recovery.md).
-   Phase 3.2 artifact validation is complete. Local 3.3 trials cover producer
-   evidence and automated target fencing. Local 3.4 trials compare a restored
-   fixture with signed backup-time schema and data expectations. Product restore
-   and verification await independent enrollment and continuous provider isolation.
-5. Later: product restore/verification and recovery-readiness evidence;
-   detailed scope requires a separate request. No automatic scheduling/retention.
+Phase 5 completes the recovery work required for the planned Backup Core Alpha.
+The user outcome is an installed backup → restore → verify → history workflow.
+The version roadmap above remains unchanged.
 
-All versions in the table remain planned. No release/PyPI publication is authorized.
-Future Issues are created when actionable. RPO/RTO evidence is a 0.2 concern;
-logical dump timestamps must not imply an exact recovery point.
+PRs #2, #4, #6, #8 and #10 established the scaffold, configuration, PostgreSQL
+backup, recovery experiments and local history. At planning baseline 1a5ca7a,
+product restore and verify are unavailable. [PR #11](https://github.com/wjyi0615/finrecover/pull/11)
+is a separate producer verification prerequisite. Check its merge state before reuse.
 
-## Phase 4 checkpoint
+| Phase | Independently reviewable outcome |
+| --- | --- |
+| 5.0 | Scope, trust review and acceptance contract in [#12](https://github.com/wjyi0615/finrecover/issues/12) |
+| 5.1-A | Trusted capture, starting with [profile qualification](https://github.com/wjyi0615/finrecover/issues/13), then consistent observations and signed receipts |
+| 5.1-B | One dedicated Linux environment, authenticated allocation and failure isolation |
+| 5.2 | Restricted restore into an approved allocation and sealed result |
+| 5.3 | Independent comparison of that exact result with backup-time evidence |
+| 5.4 | Durable operation linkage, safe history queries and interruption handling |
+| 5.5 | Reproducible application exercise, negative tests and operator documentation |
+| 5.6 | Alpha candidate review and release preparation only |
 
-Phase 3 qualification PR #8 is merged. Production recovery admission remains
-open in [Issue #7](https://github.com/wjyi0615/finrecover/issues/7).
-[Issue #9](https://github.com/wjyi0615/finrecover/issues/9) tracks local history.
-Phase 4 covers storage and lifecycle (4.1), backup integration (4.2), read-only
-queries (4.3), conservative crash reconciliation (4.4) and end-to-end review
-(4.5). See the issue and associated PR for checks and merge status. The v0.1.0
-milestone still requires isolated product restore and verification.
+Use [#7](https://github.com/wjyi0615/finrecover/issues/7) as the recovery parent.
+Keep it open through demonstrated recovery acceptance. Create a focused issue
+per independently testable PR when actionable. Track evidence and remaining
+work there. Follow the [Alpha contract](docs/requirements-v0.1.md#phase-5-acceptance)
+and [recovery boundaries](docs/recovery.md). A planning merge grants no later
+implementation, merge or publication approval.
