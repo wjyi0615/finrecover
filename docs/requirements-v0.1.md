@@ -1,7 +1,8 @@
 # v0.1.0 acceptance contract
 
 Status: Phase 2 implements PostgreSQL backup and Restic snapshots in addition to
-configuration/init/doctor. Phase 4.3 exposes recorded SQLite backup jobs through history and status. Product restore and verification remain pending. Every feature needs an Issue,
+configuration/init/doctor. Phase 4.4 reconciles interrupted SQLite backup jobs on the next
+backup request. History and status remain read-only. Product restore and verification remain pending. Every feature needs an Issue,
 observable acceptance criteria and positive/negative tests before merge.
 
 | Area | Required behavior | Evidence |

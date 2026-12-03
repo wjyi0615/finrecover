@@ -42,5 +42,5 @@ Phase 3 qualification PR #8 is merged. Production recovery admission remains
 open in [Issue #7](https://github.com/wjyi0615/finrecover/issues/7).
 [Issue #9](https://github.com/wjyi0615/finrecover/issues/9) tracks local history:
 The feature branch includes storage and lifecycle (4.1), backup integration
-(4.2) and read-only queries (4.3). Reconciliation (4.4) and end-to-end review
-(4.5) remain pending.
+(4.2), read-only queries (4.3) and conservative crash reconciliation (4.4).
+End-to-end review (4.5) remains pending.

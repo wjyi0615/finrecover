@@ -6,7 +6,7 @@
 애플리케이션 소스 수정 없이 PostgreSQL 도구와 Restic을 연결하고,
 백업을 실제로 복구할 수 있는지 확인하는 운영 흐름을 목표로 합니다.
 
-**현재 상태: Experimental / Phase 4.3.** 설정 검증과 PostgreSQL Custom Format 백업,
+**현재 상태: Experimental / Phase 4.4.** 설정 검증과 PostgreSQL Custom Format 백업,
 Restic 암호화 저장·서비스별 스냅샷 조회를 제공합니다. 백업 작업 이력은 로컬 SQLite에
 기록합니다. 복구·검증 명령은 아직 비활성 상태입니다.
 
@@ -15,6 +15,10 @@ Restic 암호화 저장·서비스별 스냅샷 조회를 제공합니다. 백�
 - 백업에 별도 `--state-dir`을 사용했다면 조회에도 같은 경로를 지정하세요.
 - 조회 기본값은 20건이며 최대 100건입니다. `running`은 마지막으로 기록된 상태이며
   실제 프로세스가 실행 중인지는 확인하지 않습니다.
+
+비정상 종료 후에는 다음 백업 요청이 서비스 잠금을 확보한 뒤 이전 작업을 확인합니다.
+업로드 여부가 불확실하면 새 백업을 시작하지 않고 종료합니다. 표시된 작업 ID로
+이력과 Restic 스냅샷을 확인한 뒤 재실행 여부를 결정하세요.
 
 [백업 설정과 제한사항](docs/backup.md)을 먼저 확인하세요.
 `finrecover backup SERVICE --json`, `finrecover snapshots SERVICE --json`으로 실행합니다.

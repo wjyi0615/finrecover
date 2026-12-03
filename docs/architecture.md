@@ -2,7 +2,7 @@
 
 Status: Phase 2 adds `backup.py` (lock/workspace/dump/upload/list) and `process.py`
 (bounded POSIX subprocesses). See [ADR 0003](decisions/0003-backup-boundary.md).
-Phase 4.3 exposes local backup records through read-only queries. Recovery commands remain disabled.
+Phase 4.4 reconciles interrupted backups under the service lock. Recovery commands remain disabled.
 
 FinRecover orchestrates established tools. PostgreSQL owns consistent logical
 export/import, Restic owns encrypted snapshot storage, and SQLite owns local
@@ -91,7 +91,7 @@ Ansible or Terraform could perform allocation; the same evidence and fencing
 contract applies regardless of which tool created the resources. See
 [ADR 0004](decisions/0004-restore-authorization.md).
 
-## Local job history (4.3, Issue #9)
+## Local job history (4.4, Issue #9)
 
 The internal history module uses Python sqlite3 on a local POSIX filesystem.
 Backup opens the store and initializes history.sqlite3 before job admission. A short directory flock serializes initialization. A new schema is committed
@@ -140,6 +140,10 @@ short and outside subprocess execution. If start fails, abort before external
 work. If Restic succeeds but finish fails, report a persistence error with the
 job ID; a snapshot may exist and the terminal commit outcome may need inspection.
 Never automatically repeat the upload or infer a terminal result from a snapshot.
-In 4.4, reconciliation must acquire the same stable service lock (also inherited
-by workers) and re-read state. Leave ambiguous jobs unresolved. Wall-clock age,
-a PID or a lock file alone cannot establish interruption.
+
+The next backup reads pending jobs only after acquiring the same service lock
+inherited by workers. A matching durable lock record identifies the job and
+whether upload could have begun. The normal conditional finish transaction
+records detection time with unknown duration. No transaction spans cleanup
+or tool execution. See [ADR 0005](decisions/0005-local-job-history.md) and
+[operator guidance](backup.md#after-a-controller-crash).

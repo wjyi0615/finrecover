@@ -87,6 +87,34 @@ For example, with the same repository selected, use
 local record with `history SERVICE`. For older rows outside the CLI limit,
 use a read-only SQLite connection. A local row alone cannot establish recovery readiness.
 
+### After a controller crash
+
+Only a new `backup SERVICE` request checks for unfinished work. A read, elapsed
+time, PID or repository snapshot cannot trigger a transition. Use the same
+controller account, local state directory and service name.
+
+| Evidence on the next request | Behavior |
+| --- | --- |
+| Controller or orphan tool still holds the lock | Exit 1. Preserve the job and workspace. Wait for the holder to exit. |
+| One matching unfinished job, before upload | Record `interrupted` with code `interrupted`. The requested backup may proceed with a new ID. |
+| One matching unfinished job, upload possible | Clean recognized temporary files, record `interrupted` with code `outcome_unknown`, and exit 1 without a new job. |
+| Missing, replaced, damaged or mismatched evidence, including older unfinished jobs without a lock record, or multiple unfinished rows | Stop and preserve unresolved records for operator investigation. |
+
+For reconciled rows, `finished_at` is the UTC detection time. Duration and
+snapshot metadata stay null. A crash just before launching Restic may also
+produce an unknown outcome. Check `finrecover history SERVICE` and
+`restic snapshots --tag run:JOB_ID` before deciding whether to request another
+backup. A subsequent explicit request can start a new job. No repository
+operation is retried automatically. A failed reconciliation write can leave
+the outcome unresolved. Inspect history before proceeding.
+
+For ambiguous evidence, stop new invocations and establish independently that
+all controllers and workers have exited. Preserve the private state and inspect
+the repository. Do not delete locks, fabricate evidence or edit job outcomes.
+There is no automatic override or legacy backfill. If retiring an unusable store,
+keep it for investigation and move all callers together to a fresh private
+state directory only after resolving outstanding work. History stays separate.
+
 ### Query local jobs
 
 ```sh
@@ -133,7 +161,8 @@ must use the same state directory/user; distributed locking is not provided.
 Children inherit the lock descriptor: an orphaned tool keeps the lock after the
 CLI is killed. SIGINT/SIGTERM and normal failures kill/reap the process group before
 cleanup. SIGKILL, machine crash or power loss cannot run cleanup; the next backup,
-only after obtaining the lock, removes the service's stale `work` directory if it
+only after obtaining the lock and checking any pending job evidence, removes
+the service's stale `work` directory if it
 contains FinRecover's workspace marker. An unmarked directory is preserved for
 manual inspection, including after a crash before the marker was written.
 Do not place user files there or remove active lock files. Disk-full/permission
@@ -169,6 +198,7 @@ executes real dump/upload/listing for two services, reads archived bytes back,
 checks SHA-256/size, decodes the full custom archive to SQL without restoring a DB,
 and runs `restic check --read-data`. Negative tests cover DB auth, repository
 absence/auth, PostgreSQL lock-induced timeout, duplicate CLI execution, SIGTERM,
+controller SIGKILL, inherited pg_dump and Restic locks,
 cleanup and output canaries. This proves archive integrity, **not restorability**.
 
 References: [pg_dump](https://www.postgresql.org/docs/15/app-pgdump.html),
