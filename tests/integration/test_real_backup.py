@@ -273,3 +273,18 @@ def test_real_timeout_overlap_and_cleanup(setup, termination):
             env,
             root,
         )
+
+
+def test_download_phase2_backup(setup, monkeypatch):
+    from finrecover.artifact import verified_archive
+    from finrecover.config import load_config
+
+    root, env, _, config_path = setup
+    for key in ("RESTIC_REPOSITORY", "RESTIC_PASSWORD"):
+        monkeypatch.setenv(key, env[key])
+    record = safe_result(execute(command(setup), env, root), env)["result"]
+    with verified_archive(
+        load_config(config_path), record["service"], record["snapshot_id"], root / "state"
+    ) as archive:
+        assert os.fstat(archive.fileno()).st_size == record["archive_bytes"]
+        assert hashlib.file_digest(archive, "sha256").hexdigest() == record["archive_sha256"]

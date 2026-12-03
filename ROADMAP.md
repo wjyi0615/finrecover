@@ -23,7 +23,12 @@ The Phase 0 scaffold is tracked in [Issue #1](https://github.com/wjyi0615/finrec
 3. Phase 2 [Issue #5](https://github.com/wjyi0615/finrecover/issues/5): PostgreSQL
    custom archives, Restic upload/listing and local per-service locking on
    `feat/postgres-restic-backup`. Issue records verification and remaining work.
-4. Phase 2 PR awaits explicit review/merge approval. Stop before Phase 3.
+4. Phase 2 PR #6 merged. Phase 3 restore work is tracked in [Issue #7](https://github.com/wjyi0615/finrecover/issues/7)
+   on `feat/safe-postgres-restore`. See [recovery design](docs/recovery.md).
+   Phase 3.2 artifact validation is complete. Local 3.3 trials cover producer
+   evidence and automated target fencing. Local 3.4 trials compare a restored
+   fixture with signed backup-time schema and data expectations. Product restore
+   and verification await independent enrollment and continuous provider isolation.
 5. Later: isolated restore/verification, history and recovery-readiness evidence;
    detailed scope requires a separate request. No automatic scheduling/retention.
 

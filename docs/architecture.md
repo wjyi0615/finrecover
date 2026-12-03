@@ -70,3 +70,23 @@ does not establish database-level recovery readiness.
 Ansible/Terraform execution and Prometheus integration are future consumers of
 explicit operation policies, not reasons to add a generic framework today.
 No measured reliability or performance advantage is claimed.
+
+## Recovery infrastructure boundary (Phase 3.3)
+
+The existing artifact reader ends at an open, verified file descriptor. The
+database worker would consume that descriptor and a one-use target login over
+a protected route. Neither component needs a cloud API. The operator's backup
+authority must independently attest which service and source produced those
+bytes. A separate environment authority must allocate, enroll, lease, fence
+and dispose of the target. Its bootstrap and infrastructure credentials belong
+outside the worker. No such authority is integrated today.
+
+For OpenStack, a future provisioner could allocate a fresh Nova instance from an
+approved image and isolate its Neutron ports in a recovery project with no route
+to production. It would have to bind instance/port identity to the running
+PostgreSQL identity, fresh database and protected local worker route, exclude
+other tenants and writers, and fence the instance on lease loss. Resource UUIDs,
+security groups and a successful provisioning job alone cannot prove all of this.
+Ansible or Terraform could perform allocation; the same evidence and fencing
+contract applies regardless of which tool created the resources. See
+[ADR 0004](decisions/0004-restore-authorization.md).

@@ -34,3 +34,263 @@ restore remains unavailable rather than offering an unsafe override.
 No retention deletion, source mutation, PITR, automatic drill environment or RPO
 calculation is implemented in Phase 0. Exact recovery-point timestamps may be
 unknown for logical dumps; record that limit rather than fabricating data-loss metrics.
+
+## Phase 3.1 decision for Issue #7
+
+The first supported destination is a dedicated, single-tenant PostgreSQL recovery
+instance under a trusted local provisioner. An operator-supplied server URL,
+an empty catalog, an advisory lock, or a caller-set "isolated" flag cannot authorize
+writes. The existing `recovery.target_env` can select an enrolled destination.
+It cannot enroll one. Arbitrary network endpoints, connection pools, shared
+clusters and physical clones are outside the initial profile.
+
+### Isolation contract before any restore writes
+
+- A trusted provisioner owns the target bootstrap capability, separate from
+  the CLI and absent on the source. It provisions a fresh instance from initdb,
+  an exclusive local Unix socket in protected directories, no TCP listener,
+  no untrusted co-tenants or background writers, restricted client authentication
+  and a one-use restore identity. The service's source credentials never reach
+  the target or pg_restore. Source identification needs a read-only connection.
+- Require authenticated, out-of-band enrollment binding service, source cluster
+  identity at backup time, allowed target instance identity, immutable socket
+  route, database, role, snapshot ID, run ID and lease lifetime. Only the
+  provisioner can issue it. An identity query may use a specific EXECUTE grant
+  on pg_catalog.pg_control_system(). No general superuser grant to the CLI.
+  Compare live source and target system_identifier values to their enrolled
+  values. Reject missing evidence, equal IDs (including clones), inaccessible
+  source, or mismatches before allowing target provisioning or restore.
+- The provisioner creates a **new uniquely named** database from pristine
+  template0 with ALLOW_CONNECTIONS false. A name collision fails. Never adopt
+  or erase a previously used database, even if tables look empty. Revoke PUBLIC
+  database privileges, grant only CONNECT to the dedicated login and open the
+  database under the exclusive lease. Bootstrap grants only the schema rights
+  needed for the supported archive profile. Use a NOLOGIN administrative owner.
+  The restore role has no source login, memberships, elevated attributes, or
+  ability to administer the cluster. Separate setup authority from archive SQL.
+- Validate database OID/name, cluster ID, role, absence of unexpected sessions,
+  and baseline catalogs against the provisioned template. Include user schemas,
+  relations/sequences, routines, types, extensions and large objects. Baseline
+  objects such as public and plpgsql are expected. A table-only scan misses data
+  and executable objects. The fresh-allocation receipt is required even when
+  all catalog checks pass.
+- Hold the exclusive destination lease across setup, checks, pg_restore, and
+  verification. The provisioner must prevent new writers (including another
+  invocation using the same role), route replacement, process restart/failover,
+  and privileged administrative changes throughout. Only the provisioner and
+  per-run controller may access the socket and credentials. Use a private
+  immutable mount/namespace, dedicated OS identities and denied source egress.
+  A local flock additionally serializes this controller. Reconnecting through
+  the same path or checking pg_stat_activity once does not bind later commands.
+  If exclusivity or route continuity cannot be enforced, refuse the operation.
+  After lease loss or interruption, fence/quarantine the instance, terminate
+  workers, and require a new allocation. Never reopen an old target on retry.
+
+### Implementation gates for the same feature branch
+
+1. **3.2 — Authenticate and materialize the artifact.** Require the full 64-hex
+   ID and an exact single snapshot. Match application, selected service and one
+   canonical run tag to a strict, bounded manifest. Match version, service,
+   run_id, positive byte count and SHA-256. Reject ambiguous/missing tags, type
+   coercion, duplicate fields, unexpected archive paths/types and size overflow.
+   Read only the two fixed regular files. Stream archive bytes to an exclusively
+   created 0600 file in an owned 0700 workspace, count and hash while reading,
+   enforce an independent disk quota and manifest size, and require tool exit
+   zero before use. Keep the 4 MiB diagnostic/metadata budget and deadline
+   separate from archive bytes. Pin verified bytes through execution and clean
+   up on every handled failure. No DB write during this step.
+2. **3.3 — Execute against the leased target.** Accept only trusted source SQL
+   and snapshots from an explicitly authorized producer. Restic authentication
+   and a matching internal hash cannot distinguish a malicious authorized writer.
+   For the basic table/data profile, run pg_restore as the restricted role with
+   --single-transaction, --exit-on-error, --no-owner and --no-privileges. No
+   --clean, --create, DROP DATABASE, parallel workers or automatic retry.
+   Fail closed on unsupported privileged objects/extensions or side effects.
+   Keep credentials out of arguments, use minimal child environments, bound
+   output and terminate the process group on timeout/cancellation.
+3. **3.4 — Verify the actual outcome.** Bind subsequent verify to the same
+   provisioned run, full snapshot ID, target identity and sealed post-restore
+   state. Reconnect read-only using fixed, qualified checks and a safe search
+   path. Compare approved schema/keys and stable ordered data counts/digests
+   with trusted expected values captured at the dump's consistent snapshot.
+   No user-supplied SQL. Missing expected evidence means verification cannot
+   succeed. Emit sanitized JSON and distinguish download/integrity, DB restore,
+   and verification times. DB restore duration ends at successful transaction
+   completion. Service RTO requires separate application evidence.
+4. **3.5 — Review and PR.** Require real Restic/PostgreSQL positive and negative
+   integration cases, including credential isolation, a populated destination,
+   route change, existing/concurrent writers, clone, lost lease, corrupted and
+   cross-service archives, large files, rollback and post-restore mismatch.
+   Publish observed outcomes with tested versions and limits before review.
+
+**Open prerequisites.** The Phase 2 version-1 manifest contains neither source
+cluster identity nor a backup-consistent schema/data expectation. Do not infer
+them from current live rows. A trusted snapshot-specific sidecar or a versioned
+producer contract with an exported PostgreSQL snapshot shared by dump and
+evidence collection is needed. Legacy snapshots require equivalent independent
+evidence or must be rejected. Define signing/provisioner key custody, lease and
+receipt validation, OS isolation enforcement, approved object profile, canonical
+digest semantics and supported versions before enabling restore. A timestamp,
+DSN comparison or SQL probe cannot substitute for those external guarantees.
+
+### Reproduce the design probe
+
+Run `python3 tests/design/probe_recovery.py` as a non-root user with PostgreSQL
+15 server/client tools on PATH. The probe creates its own disposable clusters
+under a private temporary directory with TCP disabled. It ignores inherited
+PostgreSQL connection variables. Local trust authentication is test-only and
+assumes sole control of the OS account. This probe exercises database semantics,
+not the future isolation provider, Restic downloader or product commands.
+
+References: [PostgreSQL 15 CREATE DATABASE](https://www.postgresql.org/docs/15/sql-createdatabase.html),
+[client authentication](https://www.postgresql.org/docs/15/auth-pg-hba-conf.html),
+[pg_restore flags and archive trust](https://www.postgresql.org/docs/15/app-pgrestore.html).
+
+### Observed in 3.1
+
+The standalone probe passed on PostgreSQL 15.20 (macOS ARM64), built from the
+checksum-verified upstream source. Three real local servers exercised these cases:
+
+| Probe | Observed result | Design consequence |
+| --- | --- | --- |
+| Separately initialized instances, another DB in the source, and an offline physical copy | Independent instances had distinct system IDs. A second database, socket alias and physical copy reported the source ID. | Reject equality. Require independent enrollment even for distinct IDs. |
+| Replace a disposable socket alias between connections | The second query reached another cluster. | Pin routing for the entire lease, including the separate pg_restore connection. |
+| Remove/grant EXECUTE on the control function | The restricted login was denied and then obtained the same ID as bootstrap after a narrow grant. The loader login did not exist on source. | Fail on unavailable evidence. Grant only the identity capability where required. |
+| Create closed from template0, revoke PUBLIC, then open | Closed database rejected loader. After opening, outsider was denied. Loader could neither create roles nor create public tables before its schema grant. An existing DB name was rejected. | Provision a new DB and grant privileges before admitting the restore login. |
+| Revoke CONNECT from an already connected writer | A new connection failed, but the original session inserted a row. | Exclude writers from birth and retain exclusivity. ACL changes alone cannot fence existing sessions. |
+| Restricted-role restore of two simple tables | A separate read confirmed fixture row 7 and its primary key. Source still returned row 7. On a deliberate target name conflict the earlier table creation rolled back and the pre-existing witness row remained. | Transactional restore works for this tested profile. Failures still quarantine the dedicated destination. |
+
+The experiment used a locally generated trusted custom archive. Live Restic
+retrieval, OS-level lease fencing, large archives and recovery timing remain for
+the later implementation and integration gates.
+
+### Phase 3.2 implementation
+
+`artifact.verified_archive(config, service, full_id, state)` is an internal context
+manager. It checks the exact snapshot ID in both lookup and inventory, requires
+the three Phase 2 tags, and accepts only the regular files /manifest.json and
+/database.dump. Manifest v1 has a 64 KiB cap. Its service, run ID, declared size,
+UTC timestamps and SHA-256 must satisfy the producer contract.
+
+Archive stdout goes to a private temporary file and incremental hash in 64 KiB
+chunks. The 4 MiB diagnostic budget still applies to archive stderr and to
+metadata commands. A separate 32 GiB per-archive cap can be lowered by the
+caller; the operator must provision free space for concurrent operations.
+Only a successful download with matching byte count, digest and PGDMP signature
+yields the rewound open file. Consume it inside the context; exit closes it.
+
+This check assumes a trusted Restic repository and writer. It establishes
+artifact integrity and consistency of metadata. Source identity at backup time,
+independent data expectations and the exclusive destination lease remain the
+3.1 prerequisites for a DB restore.
+
+### Phase 3.3 admission decision
+
+**Product restore is disabled.** The default CLI rejects a restore request
+before reading its configuration or contacting PostgreSQL. There is no override.
+Issue #7 tracks independent backup-time producer/source evidence, archive-profile
+approval, authenticated target enrollment and an enforceable lease covering
+route continuity and commit. [ADR 0004](decisions/0004-restore-authorization.md)
+lists the concrete evidence each authority must supply. Phase 3.2 accepts
+self-consistent repository metadata and does not issue these authorizations.
+
+The opt-in real-tool trial uses a private repository, independently initialized
+clusters, a locally generated two-table fixture and a restricted target role.
+It removes the named dump before using the verified open file as pg_restore
+stdin. It checks an independent target row and primary key and rereads the
+source fixture. A conflicting uncommitted table creation holds pg_restore
+inside its transaction for the client-timeout and server-cancellation tests.
+After timeout, test bootstrap terminates any remaining restore backend before
+checking rollback. A separate trial releases a controller advisory lock while
+a writer is in a transaction and checks whether that writer can still commit.
+This controlled writer is test fault injection. In production, admitting it
+would violate the lease before restore starts.
+
+Run as a non-root user with PostgreSQL 15 server/client binaries and Restic on
+PATH: `FINRECOVER_RESTORE_PROBE=1 uv run --locked pytest -qs tests/design/test_restore_boundary.py`.
+The trial reports pg_restore wall time (including client startup and exit) and
+elapsed time from archive lookup through independent reads. Provisioning, backup
+creation and service startup are outside both measurements.
+
+Enabling Phase 3.4 also requires a sealed, lease-bound target and trusted schema
+and data expectations captured at the dump's consistent snapshot. The fixture
+assertions do not supply such evidence for an operator's backup.
+
+On macOS ARM64 with PostgreSQL 15.20, Restic 0.14.0 and Python 3.13.10, the
+2,158-byte fixture took 0.0960 s in pg_restore and 2.7708 s from lookup through
+the independent reads in one trial. The source row remained 7, the target had
+row 7 and its primary key, and the interrupted transactions left no fixture
+tables. In the advisory-lock experiment the existing writer committed after the
+controller lost the lock. The full local suite passed 194 tests, including ten
+integration tests. These timings apply only to this fixture.
+
+### Local 3.3 producer and fencing trials
+
+The opt-in trial also needs OpenSSH with `ssh-keygen -Y sign` and `-Y verify`.
+The source session opens a read-only repeatable-read transaction, reads the
+PostgreSQL system identifier and database OID/name, and exports its snapshot.
+The session stays open until pg_dump finishes importing and using that snapshot.
+A table created through a second connection after export exists on the source
+and is absent from the restored fixture.
+
+After Restic returns the full snapshot ID, the trial signs a detached receipt
+with an ephemeral Ed25519 key. Its fields bind the service, run ID, snapshot ID,
+archive SHA-256, captured source identity and fixture profile. Verification uses
+a separate service-scoped allowed-signers file and signature namespace. It
+exercises an unlisted signer, modified fields and a revoked key. These keys
+share the test OS account. Operating the signing service, protecting the trust
+policy and approving archive contents remain prerequisites for a real enrollment.
+
+At the end of the trial, a bootstrap connection to the maintenance database
+closes the dedicated target database to new connections, then terminates its
+remaining backend and waits for termination. An already connected writer with
+an open transaction cannot acknowledge a subsequent commit. The test checks
+that no target sessions remain and leaves connections disabled. This exercises
+the fencing action after the decision to quarantine. Automatic detection of
+lease loss, authority over the entire instance and prevention of route changes
+still need an independent provider. A commit already in flight at the decision
+boundary has an unknown outcome and requires quarantine.
+
+### 3.3 lease loss and 3.4 recovery verification in the local trial
+
+A separate bootstrap process watches the controller's pipe for EOF and imposes
+a deadline. Killing the controller or reaching the deadline while it is alive
+causes bootstrap to close the fixture database and evict existing sessions.
+The commit-race case sends COMMIT near controller death and requires quarantine
+regardless of which operation wins. An unacknowledged commit remains ambiguous.
+Each case allocates a fresh target. A failed or killed watchdog, host failure,
+privileged neighbors and socket-route replacement are outside this enforcement.
+
+For the two-table int4 fixture, the producer reads column order, types,
+nullability, constraints, row counts and ordered SHA-256 values in the
+transaction that exports the pg_dump snapshot. Each nullable integer contributes
+a presence byte and, when present, four network-order bytes. These aggregate
+queries operate on tiny fixtures. Expectations are part of the signed backup
+receipt. A separate temporary enrollment key binds the fixture target cluster,
+database OID/name, login names, service, full snapshot ID, digest and run ID.
+
+After pg_restore exits, bootstrap disables the writer login and checks for
+remaining target sessions. A fresh SELECT-only login reads the target identity
+and observations in one read-only repeatable-read transaction with a fixed
+catalog search path. Tests compare the clean result, a changed value with
+unchanged count, and an added column. All three cases use actual restored data.
+The DB restore interval and the subsequent verification interval are recorded
+separately. Neither interval measures application readiness.
+
+These are local tests under one OS account with trusted test bootstrap.
+Production restore and verify still require externally enrolled authorities,
+enforced archive admission, protected routes, durable lease fencing and a
+sealed target bound to a real authorized run. In the verification trial the watcher is armed before the database opens,
+stays active through restore and comparison, and closes admission on exit.
+
+A native PostgreSQL 15.20 / Restic 0.14.0 run on macOS ARM64 passed 200 tests.
+The final seven design cases also passed together. For the unchanged 2,158-byte
+fixture, the pg_restore process took 0.0105 s and the separate read-only
+comparison took 0.0069 s in one run. The other two restored fixtures reported
+the expected data-only and schema-only differences.
+
+The commit-race trial also stops the disposable PostgreSQL server immediately
+after quarantine and starts it on the same data directory. It checks for a new
+postmaster start time, the same database OID with connections disabled, and
+rejection of the old login. This covers crash recovery after the fence committed.
+A host or watchdog failure before fencing completes remains an open condition.
