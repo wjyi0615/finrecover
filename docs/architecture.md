@@ -91,11 +91,10 @@ Ansible or Terraform could perform allocation; the same evidence and fencing
 contract applies regardless of which tool created the resources. See
 [ADR 0004](decisions/0004-restore-authorization.md).
 
-## Local job history (4.1, Issue #9)
+## Local job history (4.2, Issue #9)
 
 The internal history module uses Python sqlite3 on a local POSIX filesystem.
-Opening the store explicitly initializes history.sqlite3. No CLI currently opens
-it. A short directory flock serializes initialization. A new schema is committed
+Backup opens the store and initializes history.sqlite3 before job admission. A short directory flock serializes initialization. A new schema is committed
 in a private staging directory before atomic publication. Each subsequent open
 checks user_version (currently 1) and the expected table and index. Unknown
 versions, incompatible objects and unreadable databases produce a fixed error.
@@ -122,9 +121,9 @@ messages, process output and provider configuration have no fields. New
 operations can share the lifecycle when introduced, with an explicit versioned
 schema change for their allowed operation and result requirements.
 
-### Transaction boundaries for subsequent integration
+### Backup transaction boundaries
 
-In 4.2, acquire the existing per-service lock and persist start before launching
+Acquire the existing per-service lock and persist start before launching
 pg_dump. Use the returned job ID as the backup run tag. Hold the service lock
 through upload, snapshot confirmation and finish. Keep SQLite transactions
 short and outside subprocess execution. If start fails, abort before external

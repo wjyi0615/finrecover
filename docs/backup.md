@@ -1,4 +1,4 @@
-# PostgreSQL backup and Restic snapshots (Phase 2)
+# PostgreSQL backup and Restic snapshots
 
 This phase implements logical backup, not database restoration or production
 recovery readiness. PostgreSQL supplies a consistent single-database custom
@@ -60,9 +60,34 @@ The encrypted manifest stores service/run identifiers, operation start and dump
 completion UTC times, archive size/hash and `recovery_point: null`. Final CLI output
 also has upload completion time, full snapshot ID and elapsed monotonic duration.
 The backup start and Restic snapshot timestamps are **not exact recovery points**.
-Completion/duration are output, not persistent SQLite history. Capture JSON safely
-if an external audit record is needed. An interrupted/failed upload can leave Restic
-objects or even a committed snapshot; inspect snapshots before retrying.
+
+### Local backup history
+
+Backup requires a writable private state directory. Use a path without symlink
+components or parent traversal. The controller initializes `history.sqlite3`
+there. Under the service lock, after local setup and credential validation, it
+commits a running row before starting pg_dump. The job ID is the manifest run ID
+and the Restic `run:` tag. Lock conflicts and rejected setup do not start jobs.
+Listing snapshots does not create jobs.
+
+No SQLite write transaction spans an external tool. The final transaction records
+UTC completion, elapsed milliseconds and, for success, the confirmed full ID,
+size and SHA-256. A failed dump records a bounded failure code, including
+`timeout` for a deadline. Handled cancellation records `interrupted`. Once upload
+starts, an unconfirmed result uses `outcome_unknown` because a snapshot may
+already exist. A cleanup failure after recorded success still returns exit 1.
+
+If the start write fails, no backup tool runs. If the final write cannot be
+confirmed, the CLI returns exit 1 with the job ID. Inspect the local row and
+the repository run tag before retrying. A row can remain running after a crash
+or persistence failure, and a lost acknowledgement can leave a completed row.
+FinRecover never repeats the upload or rewrites the terminal outcome automatically.
+For example, with the same repository selected, use
+`restic snapshots --tag run:JOB_ID` with the reported ID. Inspect the matching
+local record using a read-only SQLite connection. A local row alone cannot
+establish recovery readiness.
+
+### Snapshot listing
 
 `snapshots SERVICE` combines application/service tags and defensively filters the
 JSON response, returning only full IDs, service and normalized UTC snapshot times.

@@ -6,8 +6,9 @@
 애플리케이션 소스 수정 없이 PostgreSQL 도구와 Restic을 연결하고,
 백업을 실제로 복구할 수 있는지 확인하는 운영 흐름을 목표로 합니다.
 
-**현재 상태: Experimental / Phase 2.** 설정 검증과 PostgreSQL Custom Format 백업,
-Restic 암호화 저장·서비스별 스냅샷 조회를 제공합니다. 복구·작업 이력은 미구현입니다.
+**현재 상태: Experimental / Phase 4.2.** 설정 검증과 PostgreSQL Custom Format 백업,
+Restic 암호화 저장·서비스별 스냅샷 조회를 제공합니다. 백업 작업 이력은 로컬 SQLite에
+기록합니다. 복구·검증 및 이력 조회 명령은 아직 제공되지 않습니다.
 [백업 설정과 제한사항](docs/backup.md)을 먼저 확인하세요.
 `finrecover backup SERVICE --json`, `finrecover snapshots SERVICE --json`으로 실행합니다.
 Restic 저장소는 운영자가 명시적으로 초기화해야 하며 자동 초기화·삭제는 하지 않습니다.
