@@ -35,3 +35,11 @@ The Phase 0 scaffold is tracked in [Issue #1](https://github.com/wjyi0615/finrec
 All versions in the table remain planned. No release/PyPI publication is authorized.
 Future Issues are created when actionable. RPO/RTO evidence is a 0.2 concern;
 logical dump timestamps must not imply an exact recovery point.
+
+## Phase 4 checkpoint
+
+Phase 3 qualification PR #8 is merged. Production recovery admission remains
+open in [Issue #7](https://github.com/wjyi0615/finrecover/issues/7).
+[Issue #9](https://github.com/wjyi0615/finrecover/issues/9) tracks local history:
+4.1 implements the store and lifecycle only. Backup integration (4.2), read-only
+CLI (4.3), reconciliation (4.4) and end-to-end review (4.5) remain pending.

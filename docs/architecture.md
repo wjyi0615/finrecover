@@ -2,10 +2,10 @@
 
 Status: Phase 2 adds `backup.py` (lock/workspace/dump/upload/list) and `process.py`
 (bounded POSIX subprocesses). See [ADR 0003](decisions/0003-backup-boundary.md).
-Recovery/history modules below remain planned.
+Phase 4.1 adds the internal history store. Recovery commands and history CLI integration remain pending.
 
 FinRecover orchestrates established tools. PostgreSQL owns consistent logical
-export/import, Restic owns encrypted snapshot storage, and SQLite will own local
+export/import, Restic owns encrypted snapshot storage, and SQLite owns local
 operation metadata. The controller is a short-lived CLI, not a daemon.
 
 ## Two considered shapes
@@ -39,9 +39,9 @@ Proposed ownership, to be introduced only as implemented:
 The Typer entry point uses installed package metadata as the single version
 source. `config.py` owns strict Pydantic/YAML validation and environment references;
 `doctor.py` performs local version probes. See [ADR 0002](decisions/0002-configuration-boundary.md).
-SQLite remains deferred. Operational subprocesses now use bounded output and process-group cleanup.
+SQLite lifecycle writes are available to internal callers. Operational subprocesses now use bounded output and process-group cleanup.
 
-## Job model and boundaries (planned)
+## Job model and integration boundaries
 
 A job records ID, service, operation, UTC timestamps, status and safe failure code.
 States: running -> succeeded / failed / interrupted. A Restic snapshot ID is attached
@@ -90,3 +90,47 @@ security groups and a successful provisioning job alone cannot prove all of this
 Ansible or Terraform could perform allocation; the same evidence and fencing
 contract applies regardless of which tool created the resources. See
 [ADR 0004](decisions/0004-restore-authorization.md).
+
+## Local job history (4.1, Issue #9)
+
+The internal history module uses Python sqlite3 on a local POSIX filesystem.
+Opening the store explicitly initializes history.sqlite3. No CLI currently opens
+it. A short directory flock serializes initialization. A new schema is committed
+in a private staging directory before atomic publication. Each subsequent open
+checks user_version (currently 1) and the expected table and index. Unknown
+versions, incompatible objects and unreadable databases produce a fixed error.
+Preserve an invalid store for inspection. A future migration must explicitly
+recognize its input version and commit schema changes and version together.
+
+Supply an absolute canonical state path under trusted root/user-owned ancestry.
+The store requires an owner-only 0700 directory and 0600 regular, single-link
+database and rollback journal. Shared root-owned sticky ancestors such as /tmp
+are allowed. Symlinks, unsafe permissions and WAL/SHM sidecars are rejected.
+Initialization and SQLite locks each have a two-second wait budget. A same-user
+process or administrator can edit local records. Use a separate system for
+tamper-evident or regulatory auditing.
+
+The jobs table keys each record by a generated UUID hex string. An index on
+(service, started_at, job_id) supports deterministic per-service ordering.
+start(service) commits a running backup job. finish(job_id, status, ...)
+conditionally updates only a running row, in one transaction. UTC timestamps
+record start and finish; elapsed_ms is caller-measured monotonic duration.
+A later interrupted decision records detection time and may leave duration
+unknown. Success requires a confirmed snapshot ID, byte count and SHA-256.
+Failure/interruption accept controlled failure codes. Credentials, arbitrary
+messages, process output and provider configuration have no fields. New
+operations can share the lifecycle when introduced, with an explicit versioned
+schema change for their allowed operation and result requirements.
+
+### Transaction boundaries for subsequent integration
+
+In 4.2, acquire the existing per-service lock and persist start before launching
+pg_dump. Use the returned job ID as the backup run tag. Hold the service lock
+through upload, snapshot confirmation and finish. Keep SQLite transactions
+short and outside subprocess execution. If start fails, abort before external
+work. If Restic succeeds but finish fails, report a persistence error with the
+job ID; a snapshot may exist and the terminal commit outcome may need inspection.
+Never automatically repeat the upload or infer a terminal result from a snapshot.
+In 4.4, reconciliation must acquire the same stable service lock (also inherited
+by workers) and re-read state. Leave ambiguous jobs unresolved. Wall-clock age,
+a PID or a lock file alone cannot establish interruption.

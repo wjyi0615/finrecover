@@ -1,7 +1,7 @@
 # v0.1.0 acceptance contract
 
 Status: Phase 2 implements PostgreSQL backup and Restic snapshots in addition to
-configuration/init/doctor. Database restoration, verification and history remain planned. Every feature needs an Issue,
+configuration/init/doctor. Phase 4.1 supplies an internal job store. Product restore, verification and history commands remain pending. Every feature needs an Issue,
 observable acceptance criteria and positive/negative tests before merge.
 
 | Area | Required behavior | Evidence |
