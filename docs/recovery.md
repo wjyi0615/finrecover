@@ -294,3 +294,41 @@ after quarantine and starts it on the same data directory. It checks for a new
 postmaster start time, the same database OID with connections disabled, and
 rejection of the old login. This covers crash recovery after the fence committed.
 A host or watchdog failure before fencing completes remains an open condition.
+
+## Detached producer check
+
+Issue #7 resumes after Phase 4 with an internal check in `provenance.py`.
+No product command signs receipts, enrolls authorities or grants recovery access.
+Existing v1 backups still lack independent evidence by default.
+
+The caller supplies the selected service and full snapshot ID, an independently
+enrolled source and profile, current OpenSSH allowed-signers and revocation
+bytes, and the detached message and signature. An empty revocation list must be
+an explicit policy decision. Never derive these trust inputs from Restic or
+SQLite. The caller owns policy freshness, key custody and service scoping.
+The test uses disposable keys and an explicit service principal.
+
+1. Require the exact canonical JSON bytes used by the experiment (sorted keys,
+   compact separators, ASCII escapes, no trailing newline, duplicate keys or
+   non-finite values). Limit the receipt to 64 KiB and signature to 16 KiB.
+   Require service, full snapshot ID, run ID, archive SHA-256, profile, source
+   and a nonempty object of expected observations.
+2. Match the source system identifier (decimal string), database OID (positive
+   JSON integer) and database name against the independent selection. Verify
+   the exact bytes with `ssh-keygen -Y verify`, principal `backup/SERVICE`,
+   namespace `finrecover-backup-receipt-v1` and mandatory revocation input.
+   Errors suppress raw diagnostics. Temporary evidence files are private.
+3. Check the Restic identity, tags, inventory, manifest and streamed digest.
+   Match the signed run ID and digest to those checks. Open both handles on
+   the same private inode, unlink it while empty, then close the writer before
+   returning the read-only handle at offset zero. The fixture passes that
+   handle to pg_restore and compares observations with the signed expectations.
+
+Expectations are inert data. The check does not interpret them as SQL, approve
+their profile-specific semantics or establish a clean target. Only the
+disposable experiment knows how to compare the synthetic two-table profile.
+A production authority must still constrain capture, enforce the approved
+object profile, independently enroll the producer and target, protect routes
+and fence the lease through sealing and verification, including watchdog or
+host failure. Recheck policy freshness at admission. Do not enable restore or
+verify until the complete chain is demonstrated.

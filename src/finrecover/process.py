@@ -7,6 +7,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO
 
 
 class OperationError(Exception):
@@ -26,6 +27,7 @@ def run_tool(
     lock_fd: int | None = None,
     output_limit: int = 4 * 1024 * 1024,
     *,
+    stdin_file: BinaryIO | None = None,
     stdout_chunk: Callable[[bytes], None] | None = None,
 ) -> bytes:
     """Bound captured output. An optional separately bounded sink receives stdout chunks."""
@@ -34,7 +36,7 @@ def run_tool(
             command,
             env=env,
             cwd=cwd,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL if stdin_file is None else stdin_file,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
