@@ -383,9 +383,126 @@ def test_upload_survives_history_write_failure(setup):
             [snapshot] = json.loads(execute(["restic", "--json", "snapshots"], env, root))
             assert "run:" + running["job_id"] in snapshot["tags"]
             assert not (root / "state/example-postgres/work").exists()
+
+            # Reconciliation cannot infer success or repeat the upload.
+            warning = safe_result(execute(command(setup), env, root, expected=1), env)
+            assert running["job_id"] in warning["messages"][0]
+            assert "unknown upload outcome" in warning["messages"][0]
+            [reconciled] = history_rows(root)
+            assert reconciled["status"] == "interrupted"
+            assert reconciled["failure_code"] == "outcome_unknown"
+            assert reconciled["finished_at"] and reconciled["elapsed_ms"] is None
+            assert reconciled["snapshot_id"] is None
+            assert json.loads(execute(["restic", "--json", "snapshots"], env, root)) == [snapshot]
         finally:
             if process and process.poll() is None:
                 process.kill()
                 process.wait(timeout=5)
             if blocker.poll() is None:
                 blocker.kill()
+
+
+def test_killed_controller_waits_for_orphan_dump_before_reconciliation(setup):
+    root, env, cli, _ = setup
+    state = root / "state"
+    directory = state / "example-postgres"
+    lock = directory / "backup.lock"
+    work = directory / "work"
+    with subprocess.Popen(
+        ["psql", "-Xqw", "-v", "ON_ERROR_STOP=1"],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as blocker:
+        try:
+            blocker.stdin.write(b"BEGIN; LOCK TABLE phase2_test IN ACCESS EXCLUSIVE MODE;\n")
+            blocker.stdin.flush()
+
+            def relation_lock(condition):
+                return (
+                    execute(
+                        [
+                            "psql",
+                            "-XAtw",
+                            "-c",
+                            "SELECT EXISTS(SELECT FROM pg_locks "
+                            "WHERE relation='phase2_test'::regclass " + condition + ")",
+                        ],
+                        env,
+                        root,
+                    ).strip()
+                    == b"t"
+                )
+
+            wait_for(lambda: relation_lock("AND granted AND mode='AccessExclusiveLock'"))
+            with subprocess.Popen(
+                command(setup),
+                env=env,
+                cwd=root,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ) as parent:
+                try:
+                    wait_for(lambda: relation_lock("AND NOT granted AND mode='AccessShareLock'"))
+                    [running] = history_rows(root)
+                    assert running["status"] == "running"
+                finally:
+                    parent.kill()
+                    parent.wait(timeout=5)
+            assert lock_held(lock)
+            assert (work / "pgpass").exists()
+            duplicate = safe_result(execute(command(setup), env, root, expected=1), env)
+            assert "still running" in duplicate["messages"][0]
+            assert history_rows(root) == [running]
+            assert (work / "database.dump").exists()
+            blocker.communicate(b"ROLLBACK;\n", timeout=5)
+        finally:
+            if blocker.poll() is None:
+                blocker.kill()
+    wait_for(lambda: not lock_held(lock))
+    # Reads are observational, even once the last worker has released the lock.
+    result = safe_result(
+        execute([*cli, "status", "--state-dir", str(state), "--json"], env, root), env
+    )
+    assert result["result"]["jobs"] == [running]
+    fresh = safe_result(execute(command(setup), env, root), env)["result"]
+    rows = {row["job_id"]: row for row in history_rows(root)}
+    assert set(rows) == {running["job_id"], fresh["run_id"]}
+    old = rows[running["job_id"]]
+    assert old["status"] == old["failure_code"] == "interrupted"
+    assert old["finished_at"] and old["elapsed_ms"] is None and old["snapshot_id"] is None
+    assert rows[fresh["run_id"]]["status"] == "succeeded"
+    assert not work.exists()
+
+
+def test_real_restic_retains_inherited_service_lock(setup):
+    """Block a real Restic reader on stdin after the controller closes its FD."""
+    from finrecover.backup import service_lock
+
+    root, env, _, _ = setup
+    locks = Path(env["RESTIC_REPOSITORY"]) / "locks"
+    with service_lock(root / "state", "example-postgres") as (directory, fd):
+        worker = subprocess.Popen(
+            ["restic", "--no-cache", "backup", "--stdin"],
+            env=env,
+            cwd=root,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            pass_fds=(fd,),
+        )
+    try:
+        wait_for(lambda: any(locks.iterdir()))
+        assert lock_held(directory / "backup.lock")
+        duplicate = safe_result(execute(command(setup), env, root, expected=1), env)
+        assert "still running" in duplicate["messages"][0]
+        assert history_rows(root) == []
+        worker.communicate(b"synthetic input", timeout=30)
+        assert worker.returncode == 0
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+        worker.wait(timeout=5)
+        worker.stdin.close()
+    assert not lock_held(directory / "backup.lock")

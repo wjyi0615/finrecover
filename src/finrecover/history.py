@@ -197,10 +197,31 @@ class History:
     def __init__(self, db: sqlite3.Connection):
         self._db = db
 
-    def start(self, service: str, operation: str = "backup") -> str:
+    def pending_backup(self, service: str) -> str | None:
+        """Read under the service lock. Multiple unfinished jobs are ambiguous."""
+        try:
+            rows = self._db.execute(
+                "SELECT job_id FROM jobs WHERE service=? AND operation='backup' "
+                "AND status='running' LIMIT 2",
+                (service,),
+            ).fetchall()
+        except sqlite3.Error:
+            raise HistoryError("Cannot inspect unfinished backups.") from None
+        if not rows:
+            return None
+        if len(rows) != 1 or not _hex(rows[0][0], 32):
+            raise HistoryError(
+                "Ambiguous unfinished backups. Inspect local history before proceeding."
+            )
+        return rows[0][0]
+
+    def start(self, service: str, operation: str = "backup", *, job_id: str | None = None) -> str:
         if not valid_service(service) or operation != "backup":
             raise HistoryError("Invalid job identity.")
-        job_id = uuid.uuid4().hex
+        if job_id is None:
+            job_id = uuid.uuid4().hex
+        if not _hex(job_id, 32):
+            raise HistoryError("Invalid job identity.")
         try:
             with self._db:
                 self._db.execute(

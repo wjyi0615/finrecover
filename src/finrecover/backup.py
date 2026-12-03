@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -129,6 +130,8 @@ def service_lock(state: Path, name: str):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise OperationError("Another backup for this service is still running.") from None
+        if not os.path.samestat(os.fstat(fd), (directory / "backup.lock").lstat()):
+            raise OperationError("Service lock changed. Inspect local state.")
         yield directory, fd
     finally:
         # Never unlink the inode: concurrent processes must lock the same file.
@@ -156,9 +159,7 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-@contextmanager
-def _workspace(directory: Path):
-    work = directory / "work"
+def _remove_workspace(work: Path) -> None:
     # The inherited flock prevents reclamation while an orphan tool still runs.
     if work.is_symlink():
         raise OperationError("Unsafe temporary directory; manual inspection required.")
@@ -167,9 +168,15 @@ def _workspace(directory: Path):
         if marker.is_symlink() or not marker.is_file():
             raise OperationError("Refusing to remove an unrecognized work directory.")
         shutil.rmtree(work)
+
+
+@contextmanager
+def _workspace(directory: Path):
+    work = directory / "work"
+    _remove_workspace(work)
     work.mkdir(mode=0o700)
     try:
-        marker.touch(mode=0o600, exist_ok=False)
+        (work / ".finrecover-work-v1").touch(mode=0o600, exist_ok=False)
         yield work
     finally:
         shutil.rmtree(work)
@@ -303,19 +310,77 @@ def _finish(jobs: History, run_id: str, timer: float, status: str, **metadata) -
         ) from None
 
 
+def _lock_record(fd: int, job_id: str) -> bytes:
+    info = os.fstat(fd)
+    return f"v1 {info.st_dev} {info.st_ino} {job_id}\n".encode("ascii")
+
+
+def _write_record(fd: int, data: bytes) -> None:
+    if os.pwrite(fd, data, 0) != len(data):
+        raise OperationError("Cannot persist backup lock evidence.")
+    os.fsync(fd)
+
+
+def _reconcile(jobs: History, service: str, directory: Path, fd: int) -> None:
+    # The caller holds the same flock that every supported worker inherits.
+    # A recreated lock or a legacy row alone cannot establish worker exit.
+    pending = jobs.pending_backup(service)
+    if pending is None:
+        return
+    expected = _lock_record(fd, pending)
+    evidence = os.pread(fd, len(expected) + 2, 0)
+    if evidence not in (b"D" + expected, b"U" + expected):
+        raise OperationError(
+            f"Job {pending}: cannot establish lock continuity. "
+            "Preserve local state and inspect workers and history."
+        )
+    uncertain = evidence.startswith(b"U")
+    if uncertain:
+        # Keep the warning pending if stale private files cannot be removed.
+        try:
+            _remove_workspace(directory / "work")
+        except (OSError, OperationError):
+            raise OperationError(
+                f"Job {pending}: upload outcome unknown and workspace cleanup failed. "
+                "Inspect private files and repository snapshots."
+            ) from None
+    try:
+        jobs.finish(
+            pending, "interrupted", failure_code="outcome_unknown" if uncertain else "interrupted"
+        )
+    except (HistoryError, KeyboardInterrupt):
+        raise OperationError(
+            f"Job {pending}: reconciliation is unconfirmed. "
+            "Check history and repository snapshots before retrying."
+        ) from None
+    if uncertain:
+        raise OperationError(
+            f"Job {pending}: interrupted with unknown upload outcome. "
+            "No new backup started. Check history and repository snapshots before retrying."
+        )
+
+
 def backup_service(config: Config, service: Service, state: Path, timeout: float) -> dict:
     state = state.absolute()
     with open_history(state) as jobs, service_lock(state, service.name) as (directory, lock_fd):
+        _reconcile(jobs, service.name, directory, lock_fd)
         upload_started = False
         confirmed = False
         try:
             with _workspace(directory) as work:
                 pg_env = postgres_environment(required_env(service.connection_env), work)
                 restic_env = restic_environment(config, work)
-                run_id = jobs.start(service.name)
+                # Publish evidence before committing running, retaining the locked inode.
+                run_id = uuid.uuid4().hex
+                os.ftruncate(lock_fd, 0)
+                _write_record(lock_fd, b"D" + _lock_record(lock_fd, run_id))
+                jobs.start(service.name, job_id=run_id)
                 timer = time.monotonic()
                 try:
                     manifest = _dump(service.name, run_id, pg_env, work, timeout, lock_fd)
+                    # Change only the stage byte. A torn/truncated record cannot
+                    # be mistaken for a shorter pre-upload record.
+                    _write_record(lock_fd, b"U")
                     upload_started = True
                     identifier = _upload(service.name, run_id, restic_env, work, timeout, lock_fd)
                 except (OperationError, OSError, KeyboardInterrupt) as exc:
