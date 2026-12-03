@@ -2,9 +2,23 @@
 
 FinRecover is an experimental, self-hosted, agentless-first operations CLI.
 Recovery readiness is the product direction. Phase 0 established the scaffold.
-Phase 4 covers local job history for PostgreSQL backups to Restic. Product
-restore and verification remain gated by Issue #7. v0.1.0 is PostgreSQL Backup
-Core. Stop after the requested phase. Do not start later roadmap features.
+Phase 5 Recovery Core targets the v0.1.0 Backup Core Alpha milestone.
+Follow docs/requirements-v0.1.md and ADR 0004. Keep recovery gated by Issue #7.
+Stop after the requested subphase. Planning never authorizes implementation.
+
+## Engineering and language policy
+
+- Prioritize an installed backup → restore → verify → history workflow. Measure
+  completion by observable outcomes. Narrow support before adding complexity.
+  Never weaken mandatory isolation, authorization or verification.
+- Reuse tested components. Justify new dependencies with a current requirement.
+  Keep experiments visibly separate from supported commands. Record deferred
+  work without building speculative infrastructure.
+- Use English for code, identifiers, comments, technical documentation, branches,
+  commits, GitHub issues, PRs, reviews and release notes. Preserve and maintain
+  existing Korean documentation, including README.ko.md.
+- Communicate with the maintainer in Korean for plans, progress, explanations,
+  risks, decisions, approval requests and completion reports.
 
 ## Work sequence
 
