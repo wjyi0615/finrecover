@@ -176,6 +176,19 @@ def test_real_backup_integrity_and_service_snapshots(setup):
                 }
             ),
         )
+    # Query from a fresh process without configuration, DB credentials or tool access.
+    cli = setup[2]
+    options = ["--state-dir", str(root / "state"), "--json"]
+    offline = {"HOME": str(root), "PATH": ""}
+    status = safe_result(execute([*cli, "status", *options], offline, root), env)
+    assert status["result"] == {
+        "jobs": sorted(rows, key=lambda row: row["service"]),
+        "truncated": False,
+    }
+    history = safe_result(
+        execute([*cli, "history", "example-postgres", *options], offline, root), env
+    )
+    assert history["result"]["jobs"] == [status["result"]["jobs"][0]]
     execute(["restic", "check", "--read-data"], env, root)
 
 
