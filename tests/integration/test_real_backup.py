@@ -506,3 +506,38 @@ def test_real_restic_retains_inherited_service_lock(setup):
         worker.wait(timeout=5)
         worker.stdin.close()
     assert not lock_held(directory / "backup.lock")
+
+
+def test_latest_failure_preserves_previous_confirmed_backup(setup):
+    """Exercise the public CLI across fresh processes without querying SQLite directly."""
+    root, env, cli, _ = setup
+    saved = safe_result(execute(command(setup), env, root), env)["result"]
+    bad = {
+        **env,
+        "DATABASE_URL": env["DATABASE_URL"].replace(env["PGPASSWORD"], "invalid-test-only"),
+    }
+    failure = execute(command(setup), bad, root, expected=1)
+    assert b"invalid-test-only" not in failure
+    assert not safe_result(failure, bad)["ok"]
+
+    options = ["--state-dir", str(root / "state"), "--json"]
+    offline = {"HOME": str(root), "PATH": ""}
+
+    def query(*args):
+        raw = execute([*cli, *args, *options], offline, root)
+        assert b"invalid-test-only" not in raw
+        return safe_result(raw, env)["result"]
+
+    service = saved["service"]
+    recent = query("history", service)
+    assert not recent["truncated"]
+    failed, succeeded = recent["jobs"]
+    assert failed["status"] == "failed" and failed["failure_code"] == "tool_failed"
+    assert failed["snapshot_id"] is None and failed["job_id"] != saved["run_id"]
+    assert succeeded["status"] == "succeeded" and succeeded["job_id"] == saved["run_id"]
+    assert succeeded["snapshot_id"] == saved["snapshot_id"]
+    assert query("status") == {"jobs": [failed], "truncated": False}
+    assert query("history", service, "--limit", "1") == {"jobs": [failed], "truncated": True}
+    snapshots = safe_result(execute(command(setup, "snapshots", service), env, root), env)
+    assert [row["snapshot_id"] for row in snapshots["result"]] == [saved["snapshot_id"]]
+    assert query("history", service) == recent
