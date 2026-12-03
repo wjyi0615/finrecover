@@ -32,6 +32,8 @@ Proposed ownership, to be introduced only as implemented:
 - `verify.py`: connection/schema and read-only verification results, not a success
   inference based on file existence. Before implementation, its snapshot/target
   selection contract must be fixed in the verification Issue.
+- `provenance.py` checks detached producer evidence against the open artifact.
+  [Trust inputs and remaining gates](recovery.md#detached-producer-check) stay independent of local job history.
 - `history.py`: SQLite schema/transactions, operation identifiers and states.
 - `integrations/postgres.py`, `restic.py`: concrete subprocess arguments and result
   interpretation; no generic execution framework or plugin protocol.
