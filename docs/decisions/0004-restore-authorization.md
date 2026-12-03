@@ -32,3 +32,15 @@ to its own future ID. The local trial uses a service-scoped OpenSSH signing
 principal and an independent allowed-signers file. No signer, trust roots or
 provider have been enrolled for product use. The fixture profile describes
 only the two tables constructed by the trial.
+
+## Issue #7 follow-up after Phase 4
+
+The internal producer check now binds the signature to the exact open archive.
+The caller must supply current, independently authenticated source identity,
+profile, allowed signers and revocation policy. No repository value, local job
+row or CLI option can enroll a key. The local experiment supplies these inputs
+under one test account. This tests signature and identity matching only.
+
+Keep the product gate closed. A valid signature authenticates a claim about
+a profile. It cannot enforce the archive grammar, authorize a destination or
+maintain its isolation. See the [receipt contract](../recovery.md#detached-producer-check).
