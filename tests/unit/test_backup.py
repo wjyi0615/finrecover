@@ -2,9 +2,12 @@
 
 import json
 import os
+import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -17,6 +20,7 @@ from finrecover.backup import (
     service_lock,
 )
 from finrecover.config import TEMPLATE, ConfigError, parse_config
+from finrecover.history import History, HistoryError, open_history
 from finrecover.process import OperationError, run_tool
 
 
@@ -216,6 +220,10 @@ def test_unconfirmed_snapshot_never_succeeds(settings, tmp_path, monkeypatch, fa
     with pytest.raises(OperationError, match="unconfirmed"):
         backup_service(settings, settings.services[0], tmp_path / "state", 1)
     assert not (tmp_path / "state/example-postgres/work").exists()
+    with closing(sqlite3.connect(tmp_path / "state/history.sqlite3")) as db:
+        assert db.execute("SELECT status,failure_code,snapshot_id FROM jobs").fetchall() == [
+            ("failed", "outcome_unknown", None)
+        ]
 
 
 def test_preexisting_work_directory_is_preserved(settings, tmp_path):
@@ -236,8 +244,12 @@ def test_retry_reclaims_marked_workspace(settings, tmp_path, monkeypatch):
     service = settings.services[0]
     work = state / service.name / "work"
 
-    def interrupted_cleanup(path):
-        raise OSError("simulated cleanup interruption")
+    remove = shutil.rmtree
+
+    def interrupted_cleanup(path, *args, **kwargs):
+        if path == work:
+            raise OSError("simulated cleanup interruption")
+        return remove(path, *args, **kwargs)
 
     def failed_dump(*args):
         raise OperationError("dump failed")
@@ -251,3 +263,225 @@ def test_retry_reclaims_marked_workspace(settings, tmp_path, monkeypatch):
     with pytest.raises(OperationError, match="dump failed"):
         backup_service(settings, service, state, 1)
     assert not work.exists()
+
+
+def test_start_failure_prevents_external_work(settings, tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    monkeypatch.setattr("finrecover.history.TIMEOUT", 0.1)
+    monkeypatch.setattr("finrecover.backup.run_tool", lambda *args: pytest.fail("tool started"))
+    with open_history(state), closing(sqlite3.connect(state / "history.sqlite3")) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with pytest.raises(HistoryError, match="start"):
+            backup_service(settings, settings.services[0], state, 1)
+        assert writer.execute("SELECT count(*) FROM jobs").fetchone() == (0,)
+    assert not (state / "example-postgres/work").exists()
+
+
+@pytest.mark.parametrize("fault", ["cancel_upload", "lost_commit_ack", "cleanup"])
+def test_uncertain_outcome_is_not_retried(settings, tmp_path, monkeypatch, fault):
+    state = tmp_path / "state"
+    calls = []
+
+    def tool(command, env, cwd, timeout, stage, lock_fd):
+        calls.append(stage)
+        if stage == "pg_dump":
+            (cwd / "database.dump").write_bytes(b"PGDMPsynthetic")
+            return b""
+        if stage == "restic backup":
+            if fault == "cancel_upload":
+                raise KeyboardInterrupt
+            return json.dumps({"message_type": "summary", "snapshot_id": "a" * 64}).encode()
+        return json.dumps([{"id": "a" * 64, "tags": command[-1].split(",")}]).encode()
+
+    finish = History.finish
+
+    def finish_then_fail(self, *args, **kwargs):
+        with pytest.raises(OperationError, match="still running"):
+            with service_lock(state, settings.services[0].name):
+                pytest.fail("lock released before completion")
+        finish(self, *args, **kwargs)
+        if fault == "lost_commit_ack":
+            raise HistoryError("private-canary")
+
+    monkeypatch.setattr("finrecover.backup.run_tool", tool)
+    monkeypatch.setattr(History, "finish", finish_then_fail)
+    if fault == "cleanup":
+        remove = shutil.rmtree
+
+        def fail_workspace_cleanup(path, *args, **kwargs):
+            if path == state / "example-postgres/work":
+                raise OSError("private-canary")
+            return remove(path, *args, **kwargs)
+
+        monkeypatch.setattr(shutil, "rmtree", fail_workspace_cleanup)
+    with pytest.raises(OperationError) as exc:
+        backup_service(settings, settings.services[0], state, 1)
+    with closing(sqlite3.connect(state / "history.sqlite3")) as db:
+        [(job, status, code)] = db.execute("SELECT job_id,status,failure_code FROM jobs")
+    assert job in str(exc.value) and "private-canary" not in str(exc.value)
+    assert calls.count("restic backup") == 1
+    assert (status, code) == (
+        ("interrupted", "outcome_unknown") if fault == "cancel_upload" else ("succeeded", None)
+    )
+
+
+def leave_pending(settings, state, monkeypatch, *, upload=False):
+    """Simulate a lost terminal update with the real admission and lock records."""
+
+    def tool(command, env, cwd, timeout, stage, lock_fd):
+        if upload and stage == "pg_dump":
+            (cwd / "database.dump").write_bytes(b"PGDMPsynthetic")
+            return b""
+        raise OperationError("tool stopped")
+
+    def lost(*args, **kwargs):
+        raise HistoryError("private-canary")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("finrecover.backup.run_tool", tool)
+        patch.setattr(History, "finish", lost)
+        with pytest.raises(OperationError, match="completion is unconfirmed"):
+            backup_service(settings, settings.services[0], state, 1)
+    with open_history(state) as jobs:
+        pending = jobs.pending_backup(settings.services[0].name)
+        assert pending
+        return pending
+
+
+@pytest.mark.parametrize("fault", ["missing", "copied", "truncated", "wrong_job", "multiple"])
+def test_ambiguous_lock_preserves_job_and_workspace(settings, tmp_path, monkeypatch, fault):
+    state = tmp_path / "state"
+    service = settings.services[0]
+    pending = leave_pending(settings, state, monkeypatch, upload=True)
+    lock = state / service.name / "backup.lock"
+    work = lock.parent / "work"
+    work.mkdir(mode=0o700)
+    (work / ".finrecover-work-v1").touch()
+    witness = work / "preserve"
+    witness.touch()
+    if fault == "missing":
+        lock.unlink()
+    elif fault == "copied":
+        # The original lock may still be held on a renamed inode.
+        old = lock.rename(lock.with_suffix(".old"))
+        lock.touch(mode=0o600)
+        lock.write_bytes(old.read_bytes())
+    elif fault == "truncated":
+        lock.write_bytes(lock.read_bytes()[:-1])
+    elif fault == "wrong_job":
+        lock.write_bytes(lock.read_bytes().replace(pending.encode(), b"0" * 32))
+    else:
+        with open_history(state) as jobs:
+            jobs.start(service.name)
+    monkeypatch.setattr("finrecover.backup.run_tool", lambda *args: pytest.fail("tool started"))
+    with pytest.raises((OperationError, HistoryError), match="continuity|Ambiguous"):
+        backup_service(settings, service, state, 1)
+    assert witness.exists()
+    with closing(sqlite3.connect(state / "history.sqlite3")) as db:
+        rows = db.execute("SELECT job_id,status FROM jobs").fetchall()
+        assert (pending, "running") in rows
+        assert len(rows) == (2 if fault == "multiple" else 1)
+        assert all(status == "running" for _, status in rows)
+
+
+def test_reconciliation_busy_then_uncertain_stops_before_new_job(settings, tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    service = settings.services[0]
+    pending = leave_pending(settings, state, monkeypatch, upload=True)
+    monkeypatch.setattr("finrecover.history.TIMEOUT", 0.1)
+    monkeypatch.setattr("finrecover.backup.run_tool", lambda *args: pytest.fail("tool started"))
+    with closing(sqlite3.connect(state / "history.sqlite3")) as db:
+        db.execute("BEGIN IMMEDIATE")
+        with pytest.raises(OperationError, match="reconciliation is unconfirmed"):
+            backup_service(settings, service, state, 1)
+        db.rollback()
+        assert db.execute("SELECT job_id,status FROM jobs").fetchall() == [(pending, "running")]
+        with pytest.raises(OperationError, match="unknown upload outcome"):
+            backup_service(settings, service, state, 1)
+        assert db.execute(
+            "SELECT job_id,status,failure_code,elapsed_ms,snapshot_id FROM jobs"
+        ).fetchall() == [(pending, "interrupted", "outcome_unknown", None, None)]
+
+
+def test_racing_retries_reconcile_once_and_leave_other_service_alone(
+    settings, tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    state = tmp_path / "state"
+    service = settings.services[0]
+    pending = leave_pending(settings, state, monkeypatch)
+    with open_history(state) as jobs:
+        other = jobs.start("other")
+    entered = Event()
+    release = Event()
+
+    def block_dump(*args):
+        entered.set()
+        assert release.wait(10)
+        raise OperationError("synthetic dump stop")
+
+    monkeypatch.setattr("finrecover.backup.run_tool", block_dump)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(backup_service, settings, service, state, 1)
+        try:
+            assert entered.wait(10)
+            with pytest.raises(OperationError, match="still running"):
+                backup_service(settings, service, state, 1)
+        finally:
+            release.set()
+        with pytest.raises(OperationError, match="synthetic dump stop"):
+            first.result(timeout=10)
+    with closing(sqlite3.connect(state / "history.sqlite3")) as db:
+        rows = dict(db.execute("SELECT job_id,status FROM jobs"))
+        assert rows.pop(pending) == "interrupted"
+        assert rows.pop(other) == "running"
+        assert list(rows.values()) == ["failed"]
+
+
+@pytest.mark.parametrize("stage", ["admission", "upload"])
+def test_evidence_sync_failure_stops_before_external_step(settings, tmp_path, monkeypatch, stage):
+    state = tmp_path / "state"
+    service = settings.services[0]
+    with open_history(state):
+        pass
+    calls = []
+
+    def tool(command, env, cwd, timeout, label, lock_fd):
+        calls.append(label)
+        assert label == "pg_dump"
+        (cwd / "database.dump").write_bytes(b"PGDMPsynthetic")
+        return b""
+
+    sync = os.fsync
+
+    def fail_sync(fd):
+        if stage == "admission" or calls:
+            raise OSError("synthetic sync failure")
+        sync(fd)
+
+    monkeypatch.setattr("finrecover.backup.run_tool", tool)
+    monkeypatch.setattr(os, "fsync", fail_sync)
+    with pytest.raises(OSError, match="sync failure"):
+        backup_service(settings, service, state, 1)
+    assert calls == ([] if stage == "admission" else ["pg_dump"])
+    with closing(sqlite3.connect(state / "history.sqlite3")) as db:
+        assert db.execute("SELECT status,failure_code FROM jobs").fetchall() == (
+            [] if stage == "admission" else [("failed", "io_error")]
+        )
+
+
+def test_uncertain_cleanup_failure_preserves_evidence(settings, tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    service = settings.services[0]
+    pending = leave_pending(settings, state, monkeypatch, upload=True)
+    work = state / service.name / "work"
+    work.mkdir(mode=0o700)
+    (work / "private-canary").touch()
+    with pytest.raises(OperationError, match="upload outcome unknown") as failure:
+        backup_service(settings, service, state, 1)
+    assert pending in str(failure.value) and "private-canary" not in str(failure.value)
+    assert (work / "private-canary").exists()
+    with open_history(state) as jobs:
+        assert jobs.pending_backup(service.name) == pending

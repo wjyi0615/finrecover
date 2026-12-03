@@ -15,7 +15,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from finrecover.config import Config, ConfigError, Service
-from finrecover.process import OperationError, run_tool
+from finrecover.history import History, HistoryError, open_history
+from finrecover.process import OperationError, ToolTimeout, run_tool
 
 
 def required_env(name: str) -> str:
@@ -129,6 +130,8 @@ def service_lock(state: Path, name: str):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise OperationError("Another backup for this service is still running.") from None
+        if not os.path.samestat(os.fstat(fd), (directory / "backup.lock").lstat()):
+            raise OperationError("Service lock changed. Inspect local state.")
         yield directory, fd
     finally:
         # Never unlink the inode: concurrent processes must lock the same file.
@@ -156,125 +159,275 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def backup_service(config: Config, service: Service, state: Path, timeout: float) -> dict:
-    with service_lock(state, service.name) as (directory, lock_fd):
-        work = directory / "work"
-        # The inherited flock prevents reclamation while an orphan tool still runs.
-        if work.is_symlink():
-            raise OperationError("Unsafe temporary directory; manual inspection required.")
-        marker = work / ".finrecover-work-v1"
-        if work.exists():
-            if marker.is_symlink() or not marker.is_file():
-                raise OperationError("Refusing to remove an unrecognized work directory.")
-            shutil.rmtree(work)
-        work.mkdir(mode=0o700)
+def _remove_workspace(work: Path) -> None:
+    # The inherited flock prevents reclamation while an orphan tool still runs.
+    if work.is_symlink():
+        raise OperationError("Unsafe temporary directory; manual inspection required.")
+    marker = work / ".finrecover-work-v1"
+    if work.exists():
+        if marker.is_symlink() or not marker.is_file():
+            raise OperationError("Refusing to remove an unrecognized work directory.")
+        shutil.rmtree(work)
+
+
+@contextmanager
+def _workspace(directory: Path):
+    work = directory / "work"
+    _remove_workspace(work)
+    work.mkdir(mode=0o700)
+    try:
+        (work / ".finrecover-work-v1").touch(mode=0o600, exist_ok=False)
+        yield work
+    finally:
+        shutil.rmtree(work)
+
+
+def _dump(
+    service: str, run_id: str, pg_env: dict[str, str], work: Path, timeout: float, lock_fd: int
+) -> dict:
+    started = utc_now()
+    archive = work / "database.dump"
+    archive.touch(mode=0o600)
+    run_tool(
+        ["pg_dump", "--format=custom", "--no-password", "--file=database.dump"],
+        pg_env,
+        work,
+        timeout,
+        "pg_dump",
+        lock_fd,
+    )
+    with archive.open("rb") as stream:
+        if stream.read(5) != b"PGDMP":
+            raise OperationError("pg_dump did not produce a custom-format archive.")
+        stream.seek(0)
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    size = archive.stat().st_size
+    manifest = {
+        "format_version": 1,
+        "service": service,
+        "run_id": run_id,
+        "started_at": started,
+        "dump_completed_at": utc_now(),
+        "archive_bytes": size,
+        "archive_sha256": digest,
+        "recovery_point": None,
+    }
+    with open(work / "manifest.json", "x", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
+        json.dump(manifest, stream)
+    return manifest
+
+
+def _upload(
+    service: str, run_id: str, restic_env: dict[str, str], work: Path, timeout: float, lock_fd: int
+) -> str:
+    raw = run_tool(
+        [
+            "restic",
+            "--no-cache",
+            "--json",
+            "backup",
+            "--host",
+            "finrecover",
+            "--tag",
+            "finrecover",
+            "--tag",
+            f"service:{service}",
+            "--tag",
+            f"run:{run_id}",
+            "--",
+            "database.dump",
+            "manifest.json",
+        ],
+        restic_env,
+        work,
+        timeout,
+        "restic backup",
+        lock_fd,
+    )
+    events = [decode_json(line) for line in raw.splitlines() if line.strip()]
+    if (
+        not events
+        or not isinstance(events[-1], dict)
+        or events[-1].get("message_type") != "summary"
+        or any(not isinstance(e, dict) or e.get("message_type") == "error" for e in events)
+    ):
+        raise OperationError(
+            "Restic backup summary missing or reports errors; success is unconfirmed."
+        )
+    reported = events[-1].get("snapshot_id")
+    if not isinstance(reported, str) or not re.fullmatch(r"(?:[a-f0-9]{8}|[a-f0-9]{64})", reported):
+        raise OperationError(
+            "Restic returned an invalid snapshot identifier; success is unconfirmed."
+        )
+    # Restic 0.14 summaries use short IDs. Confirm full identity using this run's tags.
+    tags = ["finrecover", f"service:{service}", f"run:{run_id}"]
+    confirmed = decode_json(
+        run_tool(
+            ["restic", "--no-cache", "--json", "snapshots", "--tag", ",".join(tags)],
+            restic_env,
+            work,
+            timeout,
+            "restic confirmation",
+            lock_fd,
+        )
+    )
+    if (
+        not isinstance(confirmed, list)
+        or len(confirmed) != 1
+        or not isinstance(confirmed[0], dict)
+        or not isinstance(confirmed[0].get("tags"), list)
+        or len(confirmed[0]["tags"]) != len(tags)
+        or not all(tag in confirmed[0]["tags"] for tag in tags)
+    ):
+        raise OperationError("Restic snapshot confirmation failed; success is unconfirmed.")
+    identifier = snapshot_id(confirmed[0].get("id"))
+    if not identifier.startswith(reported):
+        raise OperationError("Restic snapshot identity mismatch; success is unconfirmed.")
+    return identifier
+
+
+def _failure_code(exc: BaseException, upload_started: bool) -> str:
+    # Once Restic may have written, a failed response cannot establish absence.
+    if upload_started:
+        return "outcome_unknown"
+    if isinstance(exc, KeyboardInterrupt):
+        return "cancelled"
+    if isinstance(exc, ToolTimeout):
+        return "timeout"
+    if isinstance(exc, OSError):
+        return "io_error"
+    return "tool_failed"
+
+
+def _finish(jobs: History, run_id: str, timer: float, status: str, **metadata) -> None:
+    try:
+        jobs.finish(run_id, status, elapsed_ms=int((time.monotonic() - timer) * 1000), **metadata)
+    except (HistoryError, KeyboardInterrupt):
+        # A commit may already have landed. Never attempt a second terminal update.
+        raise OperationError(
+            f"Job {run_id}: history completion is unconfirmed. "
+            "Check local history and repository snapshots before retrying."
+        ) from None
+
+
+def _lock_record(fd: int, job_id: str) -> bytes:
+    info = os.fstat(fd)
+    return f"v1 {info.st_dev} {info.st_ino} {job_id}\n".encode("ascii")
+
+
+def _write_record(fd: int, data: bytes) -> None:
+    if os.pwrite(fd, data, 0) != len(data):
+        raise OperationError("Cannot persist backup lock evidence.")
+    os.fsync(fd)
+
+
+def _reconcile(jobs: History, service: str, directory: Path, fd: int) -> None:
+    # The caller holds the same flock that every supported worker inherits.
+    # A recreated lock or a legacy row alone cannot establish worker exit.
+    pending = jobs.pending_backup(service)
+    if pending is None:
+        return
+    expected = _lock_record(fd, pending)
+    evidence = os.pread(fd, len(expected) + 2, 0)
+    if evidence not in (b"D" + expected, b"U" + expected):
+        raise OperationError(
+            f"Job {pending}: cannot establish lock continuity. "
+            "Preserve local state and inspect workers and history."
+        )
+    uncertain = evidence.startswith(b"U")
+    if uncertain:
+        # Keep the warning pending if stale private files cannot be removed.
         try:
-            marker.touch(mode=0o600, exist_ok=False)
-            pg_env = postgres_environment(required_env(service.connection_env), work)
-            restic_env = restic_environment(config, work)
-            started, timer, run_id = utc_now(), time.monotonic(), uuid.uuid4().hex
-            archive = work / "database.dump"
-            archive.touch(mode=0o600)
-            run_tool(
-                ["pg_dump", "--format=custom", "--no-password", "--file=database.dump"],
-                pg_env,
-                work,
-                timeout,
-                "pg_dump",
-                lock_fd,
-            )
-            with archive.open("rb") as stream:
-                if stream.read(5) != b"PGDMP":
-                    raise OperationError("pg_dump did not produce a custom-format archive.")
-                stream.seek(0)
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            size = archive.stat().st_size
-            manifest = {
-                "format_version": 1,
-                "service": service.name,
-                "run_id": run_id,
-                "started_at": started,
-                "dump_completed_at": utc_now(),
-                "archive_bytes": size,
-                "archive_sha256": digest,
-                "recovery_point": None,
-            }
-            with open(
-                work / "manifest.json", "x", opener=lambda p, f: os.open(p, f, 0o600)
-            ) as stream:
-                json.dump(manifest, stream)
-            raw = run_tool(
-                [
-                    "restic",
-                    "--no-cache",
-                    "--json",
-                    "backup",
-                    "--host",
-                    "finrecover",
-                    "--tag",
-                    "finrecover",
-                    "--tag",
-                    f"service:{service.name}",
-                    "--tag",
-                    f"run:{run_id}",
-                    "--",
-                    "database.dump",
-                    "manifest.json",
-                ],
-                restic_env,
-                work,
-                timeout,
-                "restic backup",
-                lock_fd,
-            )
-            events = [decode_json(line) for line in raw.splitlines() if line.strip()]
-            if (
-                not events
-                or not isinstance(events[-1], dict)
-                or events[-1].get("message_type") != "summary"
-                or any(not isinstance(e, dict) or e.get("message_type") == "error" for e in events)
-            ):
+            _remove_workspace(directory / "work")
+        except (OSError, OperationError):
+            raise OperationError(
+                f"Job {pending}: upload outcome unknown and workspace cleanup failed. "
+                "Inspect private files and repository snapshots."
+            ) from None
+    try:
+        jobs.finish(
+            pending, "interrupted", failure_code="outcome_unknown" if uncertain else "interrupted"
+        )
+    except (HistoryError, KeyboardInterrupt):
+        raise OperationError(
+            f"Job {pending}: reconciliation is unconfirmed. "
+            "Check history and repository snapshots before retrying."
+        ) from None
+    if uncertain:
+        raise OperationError(
+            f"Job {pending}: interrupted with unknown upload outcome. "
+            "No new backup started. Check history and repository snapshots before retrying."
+        )
+
+
+def backup_service(config: Config, service: Service, state: Path, timeout: float) -> dict:
+    state = state.absolute()
+    with open_history(state) as jobs, service_lock(state, service.name) as (directory, lock_fd):
+        _reconcile(jobs, service.name, directory, lock_fd)
+        upload_started = False
+        confirmed = False
+        try:
+            with _workspace(directory) as work:
+                pg_env = postgres_environment(required_env(service.connection_env), work)
+                restic_env = restic_environment(config, work)
+                # Publish evidence before committing running, retaining the locked inode.
+                run_id = uuid.uuid4().hex
+                os.ftruncate(lock_fd, 0)
+                _write_record(lock_fd, b"D" + _lock_record(lock_fd, run_id))
+                jobs.start(service.name, job_id=run_id)
+                timer = time.monotonic()
+                try:
+                    manifest = _dump(service.name, run_id, pg_env, work, timeout, lock_fd)
+                    # Change only the stage byte. A torn/truncated record cannot
+                    # be mistaken for a shorter pre-upload record.
+                    _write_record(lock_fd, b"U")
+                    upload_started = True
+                    identifier = _upload(service.name, run_id, restic_env, work, timeout, lock_fd)
+                except (OperationError, OSError, KeyboardInterrupt) as exc:
+                    cancelled = isinstance(exc, KeyboardInterrupt)
+                    _finish(
+                        jobs,
+                        run_id,
+                        timer,
+                        "interrupted" if cancelled else "failed",
+                        failure_code=_failure_code(exc, upload_started),
+                    )
+                    if upload_started:
+                        reason = (
+                            str(exc) if isinstance(exc, OperationError) else "Upload interrupted."
+                        )
+                        raise OperationError(
+                            f"{reason} Job {run_id}: a snapshot may exist. Check before retrying."
+                        ) from None
+                    raise
+                result = {
+                    **manifest,
+                    "snapshot_id": identifier,
+                    "completed_at": utc_now(),
+                    "duration_seconds": round(time.monotonic() - timer, 6),
+                }
+                _finish(
+                    jobs,
+                    run_id,
+                    timer,
+                    "succeeded",
+                    snapshot_id=identifier,
+                    archive_bytes=manifest["archive_bytes"],
+                    archive_sha256=manifest["archive_sha256"],
+                )
+                confirmed = True
+                return result
+        except (OSError, KeyboardInterrupt):
+            if confirmed:
                 raise OperationError(
-                    "Restic backup summary missing or reports errors; success is unconfirmed."
-                )
-            reported = events[-1].get("snapshot_id")
-            if not isinstance(reported, str) or not re.fullmatch(
-                r"(?:[a-f0-9]{8}|[a-f0-9]{64})", reported
-            ):
+                    f"Job {run_id}: backup recorded, but private workspace cleanup was interrupted."
+                ) from None
+            if upload_started:
                 raise OperationError(
-                    "Restic returned an invalid snapshot identifier; success is unconfirmed."
-                )
-            # Restic 0.14 summaries use short IDs. Confirm full identity using this run's tags.
-            tags = ["finrecover", f"service:{service.name}", f"run:{run_id}"]
-            confirmed = decode_json(
-                run_tool(
-                    ["restic", "--no-cache", "--json", "snapshots", "--tag", ",".join(tags)],
-                    restic_env,
-                    work,
-                    timeout,
-                    "restic confirmation",
-                    lock_fd,
-                )
-            )
-            if (
-                not isinstance(confirmed, list)
-                or len(confirmed) != 1
-                or not isinstance(confirmed[0], dict)
-                or not isinstance(confirmed[0].get("tags"), list)
-                or not all(tag in confirmed[0]["tags"] for tag in tags)
-            ):
-                raise OperationError("Restic snapshot confirmation failed; success is unconfirmed.")
-            identifier = snapshot_id(confirmed[0].get("id"))
-            if not identifier.startswith(reported):
-                raise OperationError("Restic snapshot identity mismatch; success is unconfirmed.")
-            return {
-                **manifest,
-                "snapshot_id": identifier,
-                "completed_at": utc_now(),
-                "duration_seconds": round(time.monotonic() - timer, 6),
-            }
-        finally:
-            shutil.rmtree(work)
+                    f"Job {run_id}: completion or cleanup was interrupted. "
+                    "Check local history, private files and repository snapshots before retrying."
+                ) from None
+            raise
 
 
 def list_snapshots(config: Config, service: Service, state: Path, timeout: float) -> list[dict]:

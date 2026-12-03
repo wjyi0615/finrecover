@@ -46,3 +46,9 @@ build/
 .DS_Store
 .idea/
 .vscode/
+
+# Private controller files when a custom state directory is inside the checkout
+backup.lock
+pgpass
+.finrecover-work-v1
+**/work/manifest.json

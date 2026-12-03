@@ -139,6 +139,10 @@ def doctor(
     raise typer.Exit(0 if ready else 1)
 
 
+def controller_state(state_dir: Path | None) -> Path:
+    return (state_dir or Path.home() / ".local/state/finrecover").absolute()
+
+
 def execute_backup_command(
     command: str,
     service_name: str,
@@ -151,6 +155,7 @@ def execute_backup_command(
     import signal
 
     from finrecover.backup import backup_service, list_snapshots
+    from finrecover.history import HistoryError
     from finrecover.process import OperationError
 
     def interrupt(signum, frame):
@@ -166,7 +171,7 @@ def execute_backup_command(
             raise ConfigError(
                 ["Unknown service; select a service name declared in the configuration."]
             )
-        state = (state_dir or Path.home() / ".local/state/finrecover").absolute()
+        state = controller_state(state_dir)
         if command == "backup":
             result = backup_service(settings, service, state, timeout)
         else:
@@ -179,7 +184,7 @@ def execute_backup_command(
     except ConfigError as exc:
         report(command, False, exc.messages, as_json)
         raise typer.Exit(2) from None
-    except OperationError as exc:
+    except (OperationError, HistoryError) as exc:
         report(command, False, [str(exc)], as_json)
         raise typer.Exit(1) from None
     except OSError:
@@ -227,3 +232,71 @@ def snapshots(
 ) -> None:
     """List curated snapshot IDs and timestamps for one configured service."""
     execute_backup_command("snapshots", service, config, state_dir, timeout, as_json)
+
+
+def show_jobs(service: str | None, state_dir: Path | None, limit: int, as_json: bool) -> None:
+    from finrecover.history import HistoryError, read_jobs, valid_service
+
+    command = "status" if service is None else "history"
+    if service is not None and not valid_service(service):
+        report(command, False, ["Invalid service name."], as_json)
+        raise typer.Exit(2)
+    try:
+        state = controller_state(state_dir)
+        jobs, truncated = read_jobs(state, service, limit)
+    except HistoryError as exc:
+        report(command, False, [str(exc)], as_json)
+        raise typer.Exit(1) from None
+    except OSError:
+        report(command, False, ["Cannot access local state."], as_json)
+        raise typer.Exit(1) from None
+    if as_json:
+        result = {"jobs": jobs, "truncated": truncated}
+        typer.echo(json.dumps({"command": command, "ok": True, "result": result}))
+        return
+    if not jobs:
+        typer.echo("No matching jobs recorded.")
+    for job in jobs:
+        typer.echo(
+            f"{job['started_at']}  {job['service']}  {job['operation']}  "
+            f"{job['status']}  job_id={job['job_id']}"
+        )
+        for key in (
+            "finished_at",
+            "elapsed_ms",
+            "failure_code",
+            "snapshot_id",
+            "archive_bytes",
+            "archive_sha256",
+        ):
+            if job[key] is not None:
+                typer.echo(f"  {key}={job[key]}")
+    if any(job["status"] == "running" for job in jobs):
+        typer.echo("Running is the last recorded state. Worker activity is unknown.")
+    if truncated:
+        typer.echo("More records exist beyond this limit.")
+
+
+@app.command()
+def history(
+    service: str,
+    state_dir: Annotated[
+        Path | None, typer.Option(help="Private controller state directory.")
+    ] = None,
+    limit: Annotated[int, typer.Option(min=1, max=100, help="Maximum jobs to return.")] = 20,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Read recorded jobs for SERVICE, newest first. No credentials required."""
+    show_jobs(service, state_dir, limit, as_json)
+
+
+@app.command()
+def status(
+    state_dir: Annotated[
+        Path | None, typer.Option(help="Private controller state directory.")
+    ] = None,
+    limit: Annotated[int, typer.Option(min=1, max=100, help="Maximum services to return.")] = 20,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show the latest recorded job per service by name. Running does not prove liveness."""
+    show_jobs(None, state_dir, limit, as_json)

@@ -12,4 +12,12 @@
 - Phase 2: staged PostgreSQL custom archives, encrypted Restic upload/listing,
   per-service locks, bounded subprocesses and disposable Compose integration tests.
 
-No release has been published. Database restoration remains planned.
+- Phase 3 qualifies artifact retrieval and disposable recovery experiments.
+  Product restore and verification remain disabled pending independent trust
+  and isolation guarantees.
+- Phase 4 records backup jobs in private local SQLite storage. The new
+  `history SERVICE` and `status` commands query recorded outcomes offline.
+  Backups now require writable private state. Review unfinished jobs before
+  upgrading and follow the [crash guidance](docs/backup.md#after-a-controller-crash).
+
+No release has been published.

@@ -13,6 +13,10 @@ class OperationError(Exception):
     """Only fixed, public diagnostics belong here."""
 
 
+class ToolTimeout(OperationError):
+    """The external process exceeded its deadline."""
+
+
 def run_tool(
     command: list[str],
     env: dict[str, str],
@@ -50,7 +54,7 @@ def run_tool(
             while selector.get_map():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise OperationError(
+                    raise ToolTimeout(
                         f"{stage}: timed out; operation was not confirmed successful."
                     )
                 for key, _ in selector.select(min(remaining, 0.2)):
@@ -69,7 +73,7 @@ def run_tool(
             try:
                 code = process.wait(timeout=max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
-                raise OperationError(
+                raise ToolTimeout(
                     f"{stage}: timed out; operation was not confirmed successful."
                 ) from None
         if code != 0:

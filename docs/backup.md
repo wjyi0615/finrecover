@@ -1,4 +1,4 @@
-# PostgreSQL backup and Restic snapshots (Phase 2)
+# PostgreSQL backup and Restic snapshots
 
 This phase implements logical backup, not database restoration or production
 recovery readiness. PostgreSQL supplies a consistent single-database custom
@@ -60,9 +60,89 @@ The encrypted manifest stores service/run identifiers, operation start and dump
 completion UTC times, archive size/hash and `recovery_point: null`. Final CLI output
 also has upload completion time, full snapshot ID and elapsed monotonic duration.
 The backup start and Restic snapshot timestamps are **not exact recovery points**.
-Completion/duration are output, not persistent SQLite history. Capture JSON safely
-if an external audit record is needed. An interrupted/failed upload can leave Restic
-objects or even a committed snapshot; inspect snapshots before retrying.
+
+### Local backup history
+
+Backup requires a writable private state directory. Use a path without symlink
+components or parent traversal. The controller initializes `history.sqlite3`
+there. Under the service lock, after local setup and credential validation, it
+commits a running row before starting pg_dump. The job ID is the manifest run ID
+and the Restic `run:` tag. Lock conflicts and rejected setup do not start jobs.
+Listing snapshots does not create jobs.
+
+No SQLite write transaction spans an external tool. The final transaction records
+UTC completion, elapsed milliseconds and, for success, the confirmed full ID,
+size and SHA-256. A failed dump records a bounded failure code, including
+`timeout` for a deadline. Handled cancellation records `interrupted`. Once upload
+starts, an unconfirmed result uses `outcome_unknown` because a snapshot may
+already exist. A cleanup failure after recorded success still returns exit 1.
+
+If the start write fails, no backup tool runs. If the final write cannot be
+confirmed, the CLI returns exit 1 with the job ID. Inspect the local row and
+the repository run tag before retrying. A row can remain running after a crash
+or persistence failure, and a lost acknowledgement can leave a completed row.
+FinRecover never repeats the upload or rewrites the terminal outcome automatically.
+For example, with the same repository selected, use
+`restic snapshots --tag run:JOB_ID` with the reported ID. Inspect the matching
+local record with `history SERVICE`. For older rows outside the CLI limit,
+use a read-only SQLite connection. A local row alone cannot establish recovery readiness.
+
+### After a controller crash
+
+Only a new `backup SERVICE` request checks for unfinished work. A read, elapsed
+time, PID or repository snapshot cannot trigger a transition. Use the same
+controller account, local state directory and service name.
+
+| Evidence on the next request | Behavior |
+| --- | --- |
+| Controller or orphan tool still holds the lock | Exit 1. Preserve the job and workspace. Wait for the holder to exit. |
+| One matching unfinished job, before upload | Record `interrupted` with code `interrupted`. The requested backup may proceed with a new ID. |
+| One matching unfinished job, upload possible | Clean recognized temporary files, record `interrupted` with code `outcome_unknown`, and exit 1 without a new job. |
+| Missing, replaced, damaged or mismatched evidence, including older unfinished jobs without a lock record, or multiple unfinished rows | Stop and preserve unresolved records for operator investigation. |
+
+For reconciled rows, `finished_at` is the UTC detection time. Duration and
+snapshot metadata stay null. A crash just before launching Restic may also
+produce an unknown outcome. Check `finrecover history SERVICE` and
+`restic snapshots --tag run:JOB_ID` before deciding whether to request another
+backup. A subsequent explicit request can start a new job. No repository
+operation is retried automatically. A failed reconciliation write can leave
+the outcome unresolved. Inspect history before proceeding.
+
+For ambiguous evidence, stop new invocations and establish independently that
+all controllers and workers have exited. Preserve the private state and inspect
+the repository. Do not delete locks, fabricate evidence or edit job outcomes.
+There is no automatic override or legacy backfill. If retiring an unusable store,
+keep it for investigation and move all callers together to a fresh private
+state directory only after resolving outstanding work. History stays separate.
+
+### Query local jobs
+
+```sh
+finrecover history example-postgres --limit 10
+finrecover status --json
+```
+
+Both commands read the existing controller store under
+`~/.local/state/finrecover`. If backup used `--state-dir`, supply the same
+directory. Queries need no YAML, credentials, PostgreSQL or Restic. They never
+initialize or repair a store.
+
+- `history SERVICE` returns the most recently started jobs for that exact name,
+  ordered by UTC start descending, then job ID descending to break ties.
+- `status` selects the first such job for each recorded service and sorts by
+  service name. Services removed from configuration can still appear. A failed
+  latest job remains visible even if an earlier backup succeeded.
+- `--limit` accepts 1–100 and defaults to 20. There is no pagination.
+  With `--json`, read `result.jobs` and `result.truncated`. A true truncation
+  flag means more matching rows exist. Use `history SERVICE` to inspect a
+  service omitted by the status limit.
+- Exit 0 and `ok: true` mean the query succeeded, including an empty match.
+  Check each job's `status` and `failure_code` separately. A recorded
+  `running` job may be stale. Queries do not test liveness, verify a repository
+  or change outcomes. Missing, unsafe or unreadable stores fail with exit 1.
+  Invalid service names or options fail with exit 2.
+
+### Snapshot listing
 
 `snapshots SERVICE` combines application/service tags and defensively filters the
 JSON response, returning only full IDs, service and normalized UTC snapshot times.
@@ -81,7 +161,8 @@ must use the same state directory/user; distributed locking is not provided.
 Children inherit the lock descriptor: an orphaned tool keeps the lock after the
 CLI is killed. SIGINT/SIGTERM and normal failures kill/reap the process group before
 cleanup. SIGKILL, machine crash or power loss cannot run cleanup; the next backup,
-only after obtaining the lock, removes the service's stale `work` directory if it
+only after obtaining the lock and checking any pending job evidence, removes
+the service's stale `work` directory if it
 contains FinRecover's workspace marker. An unmarked directory is preserved for
 manual inspection, including after a crash before the marker was written.
 Do not place user files there or remove active lock files. Disk-full/permission
@@ -117,6 +198,7 @@ executes real dump/upload/listing for two services, reads archived bytes back,
 checks SHA-256/size, decodes the full custom archive to SQL without restoring a DB,
 and runs `restic check --read-data`. Negative tests cover DB auth, repository
 absence/auth, PostgreSQL lock-induced timeout, duplicate CLI execution, SIGTERM,
+controller SIGKILL, inherited pg_dump and Restic locks,
 cleanup and output canaries. This proves archive integrity, **not restorability**.
 
 References: [pg_dump](https://www.postgresql.org/docs/15/app-pgdump.html),
