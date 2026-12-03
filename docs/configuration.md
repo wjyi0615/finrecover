@@ -105,7 +105,7 @@ Use the [PostgreSQL](https://www.postgresql.org/download/),
 | Code | Meaning |
 | --- | --- |
 | 0 | Command succeeded; optional doctor failures may still be listed |
-| 1 | File creation failed, command interrupted, or required doctor check failed |
+| 1 | Operational failure, including inaccessible history, interruption or a failed required doctor check |
 | 2 | Invalid command/options, invalid/missing configuration/env, or init destination exists |
 
 Text validation/init errors go to stderr. With `--json`, command results and
@@ -118,6 +118,7 @@ exit code. Help/version remain text. Parser errors use `command: "cli"`.
 
 `init`/`validate` return `command`, `ok`, `messages`. `doctor` returns `command`,
 `ok`, `checks`; each check has `name`, `required`, `status`, and `detail` or `version`.
+See [local job queries](backup.md#query-local-jobs) for history and status output.
 Messages are for humans, not stable error identifiers. No resolved secrets or
 service connection details are serialized. The interface remains experimental.
 

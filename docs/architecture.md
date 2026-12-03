@@ -2,7 +2,7 @@
 
 Status: Phase 2 adds `backup.py` (lock/workspace/dump/upload/list) and `process.py`
 (bounded POSIX subprocesses). See [ADR 0003](decisions/0003-backup-boundary.md).
-Phase 4.1 adds the internal history store. Recovery commands and history CLI integration remain pending.
+Phase 4.3 exposes local backup records through read-only queries. Recovery commands remain disabled.
 
 FinRecover orchestrates established tools. PostgreSQL owns consistent logical
 export/import, Restic owns encrypted snapshot storage, and SQLite owns local
@@ -91,7 +91,7 @@ Ansible or Terraform could perform allocation; the same evidence and fencing
 contract applies regardless of which tool created the resources. See
 [ADR 0004](decisions/0004-restore-authorization.md).
 
-## Local job history (4.2, Issue #9)
+## Local job history (4.3, Issue #9)
 
 The internal history module uses Python sqlite3 on a local POSIX filesystem.
 Backup opens the store and initializes history.sqlite3 before job admission. A short directory flock serializes initialization. A new schema is committed
@@ -120,6 +120,16 @@ Failure/interruption accept controlled failure codes. Credentials, arbitrary
 messages, process output and provider configuration have no fields. New
 operations can share the lifecycle when introduced, with an explicit versioned
 schema change for their allowed operation and result requirements.
+
+### Reading recorded jobs
+
+Each query runs in its own CLI process. It checks the existing private path and
+rollback journal format before opening SQLite with `mode=ro`. Keep the header
+check outside any process holding a SQLite transaction on this file. Closing
+a separate file descriptor can release that process's POSIX locks.
+A single indexed query reads committed rows, including one extra row to detect
+truncation. Only validated v1 fields reach the output. No service lock, remote
+probe or reconciliation is needed. See [query semantics](backup.md#query-local-jobs).
 
 ### Backup transaction boundaries
 

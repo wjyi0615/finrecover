@@ -6,9 +6,11 @@ Lightweight, self-hosted, agentless-first infrastructure operations, focused on
 recovery readiness. FinRecover aims to connect PostgreSQL tools and Restic into
 one auditable backup and isolated recovery workflow without changing application code.
 
-**Experimental — Phase 4.2.** Supports configuration checks, PostgreSQL custom
+**Experimental — Phase 4.3.** Supports configuration checks, PostgreSQL custom
 backups and encrypted Restic snapshot storage/listing. Backups record local SQLite
-history. Restore, verification and history queries remain unavailable in the CLI.
+history. Run `finrecover status` for the latest recorded job per service or
+`finrecover history SERVICE --limit 10 --json` for recent jobs. Product restore
+and verification remain disabled.
 See [backup setup and limits](docs/backup.md). Do not use this version to protect production data.
 
 [한국어](README.ko.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/architecture.md)

@@ -84,8 +84,35 @@ or persistence failure, and a lost acknowledgement can leave a completed row.
 FinRecover never repeats the upload or rewrites the terminal outcome automatically.
 For example, with the same repository selected, use
 `restic snapshots --tag run:JOB_ID` with the reported ID. Inspect the matching
-local record using a read-only SQLite connection. A local row alone cannot
-establish recovery readiness.
+local record with `history SERVICE`. For older rows outside the CLI limit,
+use a read-only SQLite connection. A local row alone cannot establish recovery readiness.
+
+### Query local jobs
+
+```sh
+finrecover history example-postgres --limit 10
+finrecover status --json
+```
+
+Both commands read the existing controller store under
+`~/.local/state/finrecover`. If backup used `--state-dir`, supply the same
+directory. Queries need no YAML, credentials, PostgreSQL or Restic. They never
+initialize or repair a store.
+
+- `history SERVICE` returns the most recently started jobs for that exact name,
+  ordered by UTC start descending, then job ID descending to break ties.
+- `status` selects the first such job for each recorded service and sorts by
+  service name. Services removed from configuration can still appear. A failed
+  latest job remains visible even if an earlier backup succeeded.
+- `--limit` accepts 1–100 and defaults to 20. There is no pagination.
+  With `--json`, read `result.jobs` and `result.truncated`. A true truncation
+  flag means more matching rows exist. Use `history SERVICE` to inspect a
+  service omitted by the status limit.
+- Exit 0 and `ok: true` mean the query succeeded, including an empty match.
+  Check each job's `status` and `failure_code` separately. A recorded
+  `running` job may be stale. Queries do not test liveness, verify a repository
+  or change outcomes. Missing, unsafe or unreadable stores fail with exit 1.
+  Invalid service names or options fail with exit 2.
 
 ### Snapshot listing
 
