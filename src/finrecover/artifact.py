@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory, TemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import BinaryIO
 
 from finrecover.backup import private_directory, restic_environment
@@ -78,6 +78,14 @@ def verified_archive(
     max_bytes: int = MAX_ARCHIVE_BYTES,
 ) -> Iterator[BinaryIO]:
     """Yield a rewound private file descriptor only after confirmed size, format and digest."""
+    with _verified_archive(config, service, snapshot, state, timeout, max_bytes) as (archive, _, _):
+        yield archive
+
+
+@contextmanager
+def _verified_archive(
+    config: Config, service: str, snapshot: str, state: Path, timeout: float, max_bytes: int
+) -> Iterator[tuple[BinaryIO, str, str]]:
     if not re.fullmatch("[a-f0-9]{64}", snapshot):
         raise ConfigError(["A full lowercase 64-hex snapshot ID is required."])
     if not any(item.name == service for item in config.services):
@@ -149,13 +157,21 @@ def verified_archive(
         if len(raw) != sizes["/manifest.json"]:
             raise OperationError("Manifest size mismatch.")
         expected = manifest_digest(raw, service, runs[0], size)
-        with TemporaryFile(dir=work) as archive:
+        # Open both handles before unlinking the empty file. Only the read-only
+        # handle survives verification, including when passed directly to pg_restore.
+        with (
+            NamedTemporaryFile(dir=work, delete=False) as writer,
+            open(writer.name, "rb") as archive,
+        ):
+            if not os.path.samestat(os.fstat(writer.fileno()), os.fstat(archive.fileno())):
+                raise OperationError("Archive file identity changed.")
+            os.unlink(writer.name)
             digest = hashlib.sha256()
 
             def write(chunk: bytes) -> None:
-                if archive.tell() + len(chunk) > size:
+                if writer.tell() + len(chunk) > size:
                     raise OperationError("Archive exceeds declared size.")
-                archive.write(chunk)
+                writer.write(chunk)
                 digest.update(chunk)
 
             run_tool(
@@ -166,10 +182,10 @@ def verified_archive(
                 "archive download",
                 stdout_chunk=write,
             )
-            if archive.tell() != size or digest.hexdigest() != expected:
+            if writer.tell() != size or digest.hexdigest() != expected:
                 raise OperationError("Archive size or SHA-256 mismatch.")
-            archive.seek(0)
+            writer.close()
             # Positional read keeps both Python and child-process stdin at byte zero.
             if os.pread(archive.fileno(), 5, 0) != b"PGDMP":
                 raise OperationError("Expected a PostgreSQL custom archive.")
-            yield archive
+            yield archive, runs[0], expected

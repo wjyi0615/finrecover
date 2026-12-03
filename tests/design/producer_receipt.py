@@ -23,7 +23,7 @@ def dump_source_snapshot(source, dump):
                 b"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
                 b"SET LOCAL search_path = pg_catalog;\n"
                 b"SELECT json_build_object('system_id', system_identifier::text, "
-                b"'database_oid', oid, 'database_name', datname, "
+                b"'database_oid', oid::bigint, 'database_name', datname, "
                 b"'expected', (" + EVIDENCE.encode() + b"), "
                 b"'snapshot', pg_export_snapshot()) FROM pg_control_system(), "
                 b"pg_database WHERE datname=current_database();\n"
@@ -103,3 +103,9 @@ def check_fixture_signature(root, receipt, authority):
     revoked = root / "revoked"
     revoked.write_text(public_key)
     assert keygen(*verify, "-r", revoked, data=message, check=False).returncode != 0
+    return {
+        "receipt": message,
+        "signature": signature.read_bytes(),
+        "allowed_signers": allowed.read_bytes(),
+        "revoked_keys": b"",
+    }

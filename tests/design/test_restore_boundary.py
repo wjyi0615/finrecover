@@ -18,8 +18,9 @@ from fixture_verification import EVIDENCE
 from probe_recovery import disposable_clusters, run, sql
 from producer_receipt import check_fixture_signature, dump_source_snapshot
 
-from finrecover.artifact import verified_archive
 from finrecover.config import TEMPLATE, parse_config
+from finrecover.process import OperationError
+from finrecover.provenance import producer_archive
 
 pytestmark = [
     pytest.mark.integration,
@@ -211,7 +212,54 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch, damage):
             "source": source_identity,
             "profile": "synthetic-two-tables-v1",
         }
-        check_fixture_signature(root, receipt, "backup")
+        evidence = check_fixture_signature(root, receipt, "backup")
+        config = parse_config(TEMPLATE)
+
+        def checked(**changes):
+            policy = dict(evidence, source=source_identity, profile="synthetic-two-tables-v1")
+            policy.update(changes)
+            return producer_archive(config, service, snapshot, root / "state", **policy)
+
+        if damage == "none":
+            authority = root / "backup"
+            for changes in [
+                {"revoked_keys": (authority / "producer.pub").read_bytes()},
+                {"allowed_signers": evidence["allowed_signers"].replace(b"backup/", b"other/")},
+                {"signature": b"private-test-canary"},
+                {"source": {**source_identity, "database_name": "different"}},
+                {"profile": "different"},
+                {"receipt": evidence["receipt"].replace(b"sample", b"changed")},
+            ]:
+                with pytest.raises(OperationError) as failure, checked(**changes):
+                    pytest.fail("untrusted receipt exposed archive")
+                assert "private-test-canary" not in str(failure.value)
+            # A genuine signature for a different run or digest must still fail.
+            for key in ("run_id", "archive_sha256"):
+                changed = {**receipt, key: "0" * len(receipt[key])}
+                message = json.dumps(changed, sort_keys=True, separators=(",", ":")).encode()
+                signature = subprocess.run(
+                    [
+                        "ssh-keygen",
+                        "-Y",
+                        "sign",
+                        "-f",
+                        "producer",
+                        "-n",
+                        "finrecover-backup-receipt-v1",
+                        "-",
+                    ],
+                    cwd=authority,
+                    input=message,
+                    capture_output=True,
+                    timeout=10,
+                    check=True,
+                ).stdout
+                with (
+                    pytest.raises(OperationError, match="verified archive"),
+                    checked(receipt=message, signature=signature),
+                ):
+                    pytest.fail("mismatched signed archive exposed")
+            assert not list((root / "state").iterdir())
         dump.unlink()
         # Even a retrievable snapshot and a working destination do not authorize CLI writes.
         cli = subprocess.run(
@@ -268,11 +316,13 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch, damage):
             "--no-password",
             "--dbname=trial",
         ]
-        config = parse_config(TEMPLATE)
-        with verified_archive(config, service, snapshot, root / "state") as archive:
+        with checked() as (archive, _):
             interrupted_trials(admin, loader, args, archive)
         operation_start = time.monotonic()
-        with verified_archive(config, service, snapshot, root / "state") as archive:
+        with checked() as (archive, expectations):
+            assert not archive.writable() and os.fstat(archive.fileno()).st_nlink == 0
+            with pytest.raises(OSError):
+                os.write(archive.fileno(), b"x")
             assert hashlib.file_digest(archive, "sha256").hexdigest() == receipt["archive_sha256"]
             archive.seek(0)
             assert os.lseek(archive.fileno(), 0, os.SEEK_CUR) == 0
@@ -337,11 +387,7 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch, damage):
             enrollment["run"] == receipt["run_id"]
             and enrollment["snapshot"] == receipt["snapshot_id"]
         )
-        differences = {
-            key
-            for key in receipt["expected"]
-            if actual["observed"][key] != receipt["expected"][key]
-        }
+        differences = {key for key in expectations if actual["observed"][key] != expectations[key]}
         assert (
             differences == {"none": set(), "same_count": {"sample"}, "schema": {"columns"}}[damage]
         )
