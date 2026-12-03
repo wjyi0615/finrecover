@@ -151,6 +151,7 @@ def execute_backup_command(
     import signal
 
     from finrecover.backup import backup_service, list_snapshots
+    from finrecover.history import HistoryError
     from finrecover.process import OperationError
 
     def interrupt(signum, frame):
@@ -179,7 +180,7 @@ def execute_backup_command(
     except ConfigError as exc:
         report(command, False, exc.messages, as_json)
         raise typer.Exit(2) from None
-    except OperationError as exc:
+    except (OperationError, HistoryError) as exc:
         report(command, False, [str(exc)], as_json)
         raise typer.Exit(1) from None
     except OSError:

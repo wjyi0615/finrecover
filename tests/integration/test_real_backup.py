@@ -6,9 +6,11 @@ import hashlib
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -109,6 +111,13 @@ def safe_result(raw, env):
     return json.loads(raw)
 
 
+def history_rows(root):
+    path = root / "state/history.sqlite3"
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        return [dict(row) for row in db.execute("SELECT * FROM jobs")]
+
+
 def test_real_backup_integrity_and_service_snapshots(setup):
     root, env, _, _ = setup
     for tool in (["pg_dump", "--version"], ["restic", "version"]):
@@ -132,6 +141,16 @@ def test_real_backup_integrity_and_service_snapshots(setup):
         assert len(dump) == record["archive_bytes"] == manifest["archive_bytes"]
         assert hashlib.sha256(dump).hexdigest() == manifest["archive_sha256"]
         assert manifest["service"] == service
+        rows = history_rows(root)
+        assert len(rows) == 2
+        [job] = [row for row in rows if row["service"] == service]
+        assert job["job_id"] == record["run_id"] == manifest["run_id"]
+        assert job["status"] == "succeeded" and job["elapsed_ms"] >= 0
+        assert job["finished_at"] and job["failure_code"] is None
+        for key in ("snapshot_id", "archive_bytes", "archive_sha256"):
+            assert job[key] == record[key]
+        for secret in ("DATABASE_URL", "PGPASSWORD", "RESTIC_PASSWORD", "UNRELATED_SECRET"):
+            assert env[secret].encode() not in (root / "state/history.sqlite3").read_bytes()
         archive = root / "check.dump"
         archive.write_bytes(dump)
         assert b"phase2_test" in execute(["pg_restore", "--list", str(archive)], env, root)
@@ -176,6 +195,11 @@ def test_real_failures_leave_no_dump_or_new_snapshot(setup, failure):
         bad["RESTIC_PASSWORD"] = "wrong-restic-password"
     output = execute(command(setup), bad, root, expected=1)
     assert safe_result(output, bad)["ok"] is False
+    [job] = history_rows(root)
+    assert job["status"] == "failed" and job["snapshot_id"] is None
+    assert job["failure_code"] == (
+        "tool_failed" if failure == "database_auth" else "outcome_unknown"
+    )
     assert not (root / "state/example-postgres/work").exists()
     assert json.loads(execute(["restic", "--json", "snapshots"], env, root)) == []
     if failure == "missing_repository":
@@ -244,6 +268,8 @@ def test_real_timeout_overlap_and_cleanup(setup, termination):
             stderr=subprocess.PIPE,
         )
         wait_for(lambda: lock_held(root / "state/example-postgres/backup.lock"))
+        wait_for(lambda: (root / "state/history.sqlite3").exists() and history_rows(root))
+        assert history_rows(root)[0]["status"] == "running"
         if termination == "sigterm":
             duplicate = execute(command(setup), env, root, expected=1)
             assert "still running" in safe_result(duplicate, env)["messages"][0]
@@ -254,6 +280,10 @@ def test_real_timeout_overlap_and_cleanup(setup, termination):
         assert safe_result(out, env)["ok"] is False
         assert not (root / "state/example-postgres/work").exists()
         assert not lock_held(root / "state/example-postgres/backup.lock")
+        [job] = history_rows(root)
+        assert (job["status"], job["failure_code"]) == (
+            ("interrupted", "cancelled") if termination == "sigterm" else ("failed", "timeout")
+        )
         assert json.loads(execute(["restic", "--json", "snapshots"], env, root)) == []
     finally:
         if process and process.poll() is None:
@@ -288,3 +318,61 @@ def test_download_phase2_backup(setup, monkeypatch):
     ) as archive:
         assert os.fstat(archive.fileno()).st_size == record["archive_bytes"]
         assert hashlib.file_digest(archive, "sha256").hexdigest() == record["archive_sha256"]
+
+
+def test_upload_survives_history_write_failure(setup):
+    root, env, _, _ = setup
+    # Hold pg_dump until a competing SQLite writer has acquired the database.
+    with subprocess.Popen(
+        ["psql", "-Xqw", "-v", "ON_ERROR_STOP=1"],
+        env={**env, "PGAPPNAME": "history_blocker"},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as blocker:
+        process = None
+        try:
+            blocker.stdin.write(b"BEGIN; LOCK TABLE phase2_test IN ACCESS EXCLUSIVE MODE;\n")
+            blocker.stdin.flush()
+            wait_for(
+                lambda: (
+                    execute(
+                        [
+                            "psql",
+                            "-XAtw",
+                            "-c",
+                            "SELECT count(*) FROM pg_stat_activity "
+                            "WHERE application_name='history_blocker' "
+                            "AND state='idle in transaction'",
+                        ],
+                        env,
+                        root,
+                    ).strip()
+                    == b"1"
+                )
+            )
+            process = subprocess.Popen(
+                command(setup), env=env, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            )
+            path = root / "state/history.sqlite3"
+            wait_for(lambda: path.exists() and history_rows(root))
+            [running] = history_rows(root)
+            assert running["status"] == "running"
+            with closing(sqlite3.connect(path, timeout=1)) as competing:
+                competing.execute("BEGIN IMMEDIATE")
+                blocker.communicate(b"ROLLBACK;\n", timeout=5)
+                out, err = process.communicate(timeout=45)
+                assert process.returncode == 1 and not err
+                error = safe_result(out, env)
+                assert error["ok"] is False and running["job_id"] in error["messages"][0]
+                assert "history" in error["messages"][0]
+            assert history_rows(root) == [running]
+            [snapshot] = json.loads(execute(["restic", "--json", "snapshots"], env, root))
+            assert "run:" + running["job_id"] in snapshot["tags"]
+            assert not (root / "state/example-postgres/work").exists()
+        finally:
+            if process and process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+            if blocker.poll() is None:
+                blocker.kill()
