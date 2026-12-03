@@ -29,7 +29,7 @@ The Phase 0 scaffold is tracked in [Issue #1](https://github.com/wjyi0615/finrec
    evidence and automated target fencing. Local 3.4 trials compare a restored
    fixture with signed backup-time schema and data expectations. Product restore
    and verification await independent enrollment and continuous provider isolation.
-5. Later: isolated restore/verification, history and recovery-readiness evidence;
+5. Later: product restore/verification and recovery-readiness evidence;
    detailed scope requires a separate request. No automatic scheduling/retention.
 
 All versions in the table remain planned. No release/PyPI publication is authorized.
@@ -40,7 +40,8 @@ logical dump timestamps must not imply an exact recovery point.
 
 Phase 3 qualification PR #8 is merged. Production recovery admission remains
 open in [Issue #7](https://github.com/wjyi0615/finrecover/issues/7).
-[Issue #9](https://github.com/wjyi0615/finrecover/issues/9) tracks local history:
-The feature branch includes storage and lifecycle (4.1), backup integration
-(4.2), read-only queries (4.3) and conservative crash reconciliation (4.4).
-End-to-end review (4.5) remains pending.
+[Issue #9](https://github.com/wjyi0615/finrecover/issues/9) tracks local history.
+Phase 4 covers storage and lifecycle (4.1), backup integration (4.2), read-only
+queries (4.3), conservative crash reconciliation (4.4) and end-to-end review
+(4.5). See the issue and associated PR for checks and merge status. The v0.1.0
+milestone still requires isolated product restore and verification.

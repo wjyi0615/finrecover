@@ -1,9 +1,8 @@
 # Security boundaries
 
-Status: Phase 2 implements private staged backups, minimal child environments,
-bounded operational output and local locking; see [backup boundaries](backup.md).
-Restore/history controls below remain acceptance
-requirements for future operational code, not claims of completed protection.
+Private staged backups, bounded process diagnostics, per-service locking and
+local SQLite history are implemented. See [backup boundaries](backup.md).
+Product recovery remains disabled pending the [recovery requirements](recovery.md).
 
 | Threat | Required control | Test before operational release |
 | --- | --- | --- |
@@ -21,6 +20,17 @@ The initial controller is trusted and local. Host administrators can access its
 environment and data; environment variables do not protect secrets from the host.
 Restic encryption does not protect temporary plaintext dumps. No privileged CI
 runner or production secret is made available to external PR code.
+
+## Local state and upgrades
+
+Keep controller state outside the checkout and on a private local filesystem.
+The database contains service names, job identifiers, times, digests and snapshot
+identifiers. Treat these as operational metadata. A trusted account can alter
+records, so export evidence separately if tamper detection is required.
+Backup admission requires writable state. Before upgrading, stop new requests,
+let existing workers finish and inspect unfinished records. An older running
+row can block new backups when its lock lacks matching evidence. Follow the
+[interruption procedure](backup.md#after-a-controller-crash).
 
 ## Public repository policy
 

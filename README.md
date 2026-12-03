@@ -6,7 +6,7 @@ Lightweight, self-hosted, agentless-first infrastructure operations, focused on
 recovery readiness. FinRecover aims to connect PostgreSQL tools and Restic into
 one auditable backup and isolated recovery workflow without changing application code.
 
-**Experimental — Phase 4.4.** Supports configuration checks, PostgreSQL custom
+**Experimental — Phase 4.5.** Supports configuration checks, PostgreSQL custom
 backups and encrypted Restic snapshot storage/listing. Backups record local SQLite
 history. Run `finrecover status` for the latest recorded job per service or
 `finrecover history SERVICE --limit 10 --json` for recent jobs. Product restore
@@ -15,6 +15,11 @@ and verification remain disabled.
 After a crash, the next backup checks unfinished work under the service lock.
 If upload was possible, inspect the reported job and repository before another
 attempt. See [interrupted backups](docs/backup.md#after-a-controller-crash).
+
+Keep controller state and repositories outside the checkout. Backups require
+a writable private state directory. For upgrades, inspect unfinished jobs
+before switching versions. Older jobs can lack the evidence needed for
+automatic reconciliation. See [local queries](docs/backup.md#query-local-jobs).
 See [backup setup and limits](docs/backup.md). Do not use this version to protect production data.
 
 [한국어](README.ko.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/architecture.md)
