@@ -187,10 +187,18 @@ def test_restart_before_reclosure_denies_every_login(epoch):
     os.environ.get("FINRECOVER_CLOSED_TRIAL") != "1", reason="offline Linux fixture"
 )
 def test_offline_linux_handoff(monkeypatch):
-    import pwd
+    import socket
 
     from finrecover.allocation import qualify_closed
     from finrecover.config import TEMPLATE, parse_config
+    from finrecover.enrollment import (
+        REGISTRATION,
+        SOCKET,
+        STATE,
+        _peer,
+        authority_check,
+        inspect_once,
+    )
 
     incoming = Path("/handoff")
     service = parse_config(TEMPLATE).services[0]
@@ -200,53 +208,48 @@ def test_offline_linux_handoff(monkeypatch):
         not {"DATABASE_URL", "RESTIC_REPOSITORY", "RESTIC_PASSWORD", "PGPASSWORD"}
         & os.environ.keys()
     )
-    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-        root = Path(tmp)
-        enrollment = root / "enrollment"
-        enrollment.mkdir(mode=0o700)
-        policy = enrollment / "policy.json"
-        policy.touch(mode=0o600)
-        policy.write_bytes((incoming / "public-policy").read_bytes())
-        host = dict(
-            environment="trial",
-            service=service.name,
-            authority_uid=os.getuid(),
-            loader_uid=pwd.getpwnam("nobody").pw_uid,
-            boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
-            expires_at=int(time.time()) + 120,
-        )
-        path = enrollment / "host.json"
-        path.touch(mode=0o600)
+    assert not os.access(REGISTRATION, os.W_OK)
+    host, _, binding = authority_check(service.name, "trial")
+    with pytest.raises(OperationError):
+        authority_check("other", "trial")
+    with pytest.raises(OperationError):
+        inspect_once(service.name, "trial")
+    left, right = socket.socketpair()
+    with left, right:
+        _peer(left, host["authority"])
+        with pytest.raises(OperationError):
+            _peer(left, host["worker"])
 
-        def qualify():
-            with (incoming / "archive").open("rb") as stream:
-                return qualify_closed(service, snapshot, stream, bundle, enrollment, root / "runs")
+    def qualify():
+        with (incoming / "archive").open("rb") as stream:
+            return qualify_closed(service, snapshot, stream, bundle)
 
-        monkeypatch.setenv(service.recovery.target_env, "trial")
-        for change in (
-            {"loader_uid": os.getuid()},
-            {"boot_id": "old"},
-            {"expires_at": 0},
-            {"service": "other"},
-        ):
-            path.write_text(json.dumps({**host, **change}))
+    monkeypatch.setenv(service.recovery.target_env, "postgresql://invalid")
+    with pytest.raises(OperationError):
+        qualify()
+    monkeypatch.setenv(service.recovery.target_env, "trial")
+    for name in ("same-account", "old-boot", "expired", "wrong-service", "writable"):
+        with monkeypatch.context() as patch:
+            patch.setattr("finrecover.enrollment.REGISTRATION", REGISTRATION.with_name(name))
             with pytest.raises(OperationError):
                 qualify()
-        path.write_text(json.dumps(host))
-        monkeypatch.setenv(service.recovery.target_env, "postgresql://invalid")
-        with pytest.raises(OperationError):
-            qualify()
-        assert not (root / "runs").exists()
-        monkeypatch.setenv(service.recovery.target_env, "trial")
-        record = qualify()
-        assert record["recovery_authorized"] is False
-        assert record["disposition"] == "stopped_quarantined"
-        assert record["source"]["system_id"] != record["target"]["system_id"]
-        assert record["snapshot_id"] == snapshot
-        run = root / "runs" / record["epoch"]
-        assert (run / "QUARANTINED").exists() and not (run / "data/postmaster.pid").exists()
-        assert not (run / "bootstrap.hba").exists()
-        assert (
-            json.loads((run / "closed.json").read_bytes())["archive_sha256"]
-            == record["archive_sha256"]
-        )
+    assert not (STATE / "runs").exists()
+    deadline = time.monotonic() + 15
+    while not SOCKET.is_socket() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert SOCKET.is_socket()
+    record = qualify()
+    assert record["recovery_authorized"] is False
+    assert record["disposition"] == "stopped_quarantined"
+    assert record["source"]["system_id"] != record["target"]["system_id"]
+    assert record["snapshot_id"] == snapshot
+    assert record["enrollment_sha256"] == binding
+    assert record["authority"] == host["authority"]
+    assert record["worker"] == host["worker"]
+    run = STATE / "runs" / record["epoch"]
+    assert (run / "QUARANTINED").exists() and not (run / "data/postmaster.pid").exists()
+    assert not (run / "bootstrap.hba").exists()
+    saved = (run / "closed.json").read_bytes()
+    assert json.loads(saved)["archive_sha256"] == record["archive_sha256"]
+    assert host["machine_id"].encode() not in saved
+    assert host["producer"]["public_key"].encode() not in saved

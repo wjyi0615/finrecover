@@ -919,11 +919,13 @@ def test_live_producer_receipt(setup, monkeypatch):
             "archive": stored,
             "snapshot": snapshot.encode(),
             "bundle": bundle,
-            "public-policy": independent.read_bytes(),
         }.items():
             destination = Path("/handoff") / name
             destination.touch(mode=0o600, exist_ok=False)
             destination.write_bytes(data)
+        public_fixture = Path("/public/policy.json")
+        public_fixture.touch(mode=0o644, exist_ok=False)
+        public_fixture.write_bytes(independent.read_bytes())
 
     def reject(data):
         with pytest.raises(OperationError), verify(data):

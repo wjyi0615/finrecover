@@ -16,6 +16,7 @@ services:
     image: finrecover-integration:local
     volumes:
       - handoff:/handoff
+      - public:/public
     build:
       context: ../..
       dockerfile: tests/integration/Dockerfile
@@ -29,7 +30,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-  closed:
+  closed: &offline
     profiles: ["qualification"]
     image: finrecover-integration:local
     network_mode: none
@@ -40,10 +41,31 @@ services:
       - /tmp:mode=1777,size=512m
     volumes:
       - handoff:/handoff:ro
+      - registration:/etc/finrecover:ro
+      - authority:/var/lib/finrecover
+      - exchange:/run/finrecover-worker:ro
+    user: postgres:postgres
     environment:
       FINRECOVER_CLOSED_TRIAL: "1"
       FINRECOVER_RESTORE_PROBE: "1"
     command: ["/app/.venv/bin/pytest", "-q", "-p", "no:cacheprovider", "-m", "integration", "tests/design/test_allocation.py::test_offline_linux_handoff"]
+
+  enroll:
+    <<: *offline
+    user: "0:0"
+    volumes:
+      - public:/public:ro
+      - registration:/etc/finrecover
+    command: ["python", "-I", "tests/design/install_trial_policy.py"]
+
+  worker:
+    <<: *offline
+    user: frworker:frworker
+    volumes:
+      - registration:/etc/finrecover:ro
+      - authority:/var/lib/finrecover:ro
+      - exchange:/run/finrecover-worker
+    command: ["/app/.venv/bin/python", "tests/design/inspect_trial.py"]
 
   fence:
     profiles: ["qualification"]
@@ -61,3 +83,7 @@ services:
 volumes:
   handoff: {}
   trial: {}
+  public: {}
+  registration: {}
+  authority: {}
+  exchange: {}

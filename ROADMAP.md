@@ -30,6 +30,8 @@ added receipt checks. Product restore and verify remain unavailable. The
 cover A1 and A2. A3 adds [producer receipts](docs/backup.md#issue-a-signed-producer-receipt).
 [B1](https://github.com/wjyi0615/finrecover/issues/20) tests closed allocation.
 [B2 experiments](docs/recovery.md#session-eviction-trial) test loss of live sessions.
+[Administrator enrollment](docs/recovery.md#administrator-enrollment-and-worker-separation)
+separates archive inspection from PostgreSQL bootstrap in the closed trial.
 [Independent enrollment and resource fencing](https://github.com/wjyi0615/finrecover/issues/21)
 remain prerequisites under #7. Phase 5.2 stays blocked.
 

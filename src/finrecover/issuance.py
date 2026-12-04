@@ -200,9 +200,22 @@ def staged_archive(service, snapshot, state, bundle, policy_path, incoming, time
     """Authenticate an offline copy without source, signer or repository credentials."""
     private_directory(state)
     initial = _read_policy(policy_path, service)
+    with authenticated_copy(service, snapshot, state, bundle, initial[1], incoming) as (
+        archive,
+        signed,
+        work,
+    ):
+        check_coverage(archive, signed["expected"], work, timeout)
+        _require(_read_policy(policy_path, service) == initial)
+        yield archive, signed
+
+
+@contextmanager
+def authenticated_copy(service, snapshot, state, bundle, policy, incoming):
+    """Verify provenance and bytes before giving a separate account parser access."""
     with TemporaryDirectory(dir=state, prefix="stage-") as directory:
         work = Path(directory).absolute()
-        signed = _verify_receipt(work, service, snapshot, **_bundle_bytes(bundle), **initial[1])
+        signed = _verify_receipt(work, service, snapshot, **_bundle_bytes(bundle), **policy)
         info = os.fstat(incoming.fileno())
         if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_ARCHIVE_BYTES:
             raise OperationError("Expected a bounded regular archive file.")
@@ -212,6 +225,4 @@ def staged_archive(service, snapshot, state, bundle, policy_path, incoming, time
                 write(chunk)
 
         with checked_copy(work, info.st_size, signed["archive_sha256"], copy) as archive:
-            check_coverage(archive, signed["expected"], work, timeout)
-            _require(_read_policy(policy_path, service) == initial)
-            yield archive, signed
+            yield archive, signed, work
