@@ -31,5 +31,7 @@
 
 - Phase 5.1-B adds an internal offline transfer and closed allocation trial.
   No recovery command or loader access is enabled.
+- The closed Linux trial now requires administrator enrollment and separate
+  OS accounts for database bootstrap and archive inspection.
 
 No release has been published.

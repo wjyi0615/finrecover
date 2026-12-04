@@ -37,7 +37,7 @@ unknown for logical dumps; record that limit rather than fabricating data-loss m
 
 ## Closed allocation trial
 
-Phase 5.1-B1 is an internal experiment. No command accepts an endpoint or
+Phase 5.1-B is an internal experiment. No command accepts an endpoint or
 admits a loader. The only successful observation is a stopped, quarantined
 cluster with `recovery_authorized=false`. Never use this record as a grant.
 
@@ -45,8 +45,8 @@ The source side checks the Restic snapshot and manifest. The offline side
 rechecks the signed service, full snapshot, run, enrolled source, archive
 digest and profile coverage. It holds the verified copy open read-only after
 unlinking it. The receiver cannot independently query Restic or a live source.
-The trial generates public policy alongside synthetic fixtures for repeatability.
-Real policy must arrive independently of the sender and backup.
+The test administrator installs synthetic public policy from a separate fixture
+volume. Real policy must arrive independently of the sender and backup.
 
 Use a fresh disposable Compose project with synthetic data only. The first
 command builds the image and leaves a private transfer volume for the second.
@@ -54,15 +54,15 @@ The final command removes only this test project's containers and volumes.
 
 ```sh
 docker compose -p finrecover-trial -f tests/integration/compose.yaml up --build --abort-on-container-exit --exit-code-from tests
-docker compose -p finrecover-trial -f tests/integration/compose.yaml run --rm --no-deps closed
+bash tests/integration/enrollment.sh finrecover-trial
 bash tests/integration/fence.sh finrecover-trial
 docker compose -p finrecover-trial -f tests/integration/compose.yaml down --volumes --remove-orphans
 ```
 
-The receiver has loopback only, a read-only transfer mount and private temporary
-storage. CI also checks that another OS account cannot read the dump or receipt.
-The host record and separate UID are test inputs. They cannot attest tenancy,
-route continuity, live source identity or the privileges of a future worker.
+The fixture installer runs as container UID 0 with all capabilities dropped.
+Its only persistent writable mount is an empty test registration volume.
+The authority and worker run separately without root or network access.
+The image contains a synthetic machine ID. Never install its policy on a host.
 
 An interrupted authority can leave a running postmaster. Preserve the private
 run directory and `active` marker for inspection. Never clear a marker based on
@@ -70,6 +70,36 @@ age or PID alone. Only the trusted authority may establish that all access has
 ended and retire its disposable resources. No automatic adoption or cleanup
 of a target is implemented. See [ADR 0007](decisions/0007-closed-allocation.md)
 and [the remaining gate](https://github.com/wjyi0615/finrecover/issues/21).
+
+## Administrator enrollment and worker separation
+
+The closed trial accepts one administrator-installed registration at
+`/etc/finrecover/recovery.json`. The service configuration selects its
+environment name. A caller cannot supply a policy path or enroll a target.
+The file and its parent directories must be root-owned, without symlinks
+or group/other write access. Use a regular file with one link. Both accounts
+need read access. Include only public policy and local identity metadata.
+
+| Field | Required binding |
+| --- | --- |
+| `environment` | Exact local selector, never a DSN |
+| `machine_id`, `boot_id` | Protected machine ID and current Linux boot ID |
+| `authority`, `worker` | Distinct non-root numeric `uid` and primary `gid` pairs |
+| `valid_from`, `expires_at` | UTC Unix seconds, at most 24 hours, exclusive end |
+| `producer` | Independently approved [public producer policy](backup.md#issue-a-signed-producer-receipt), including source, key, expiry and revocations |
+
+Both processes require loopback only, no additional groups, no Linux capabilities
+and no-new-privileges. The authority owns private `/var/lib/finrecover` and
+starts PostgreSQL. The worker owns `/run/finrecover-worker` and accepts one
+local request. Each checks the kernel credentials of the connected peer.
+The authority compares the registration digest before sending an unlinked,
+read-only archive descriptor. The worker checks its owner, mode, size and
+digest, then renders the profile without a database connection. Neither a
+worker acknowledgment nor a matching registration grants database access.
+
+See [ADR 0008](decisions/0008-host-enrollment.md) for trust assumptions.
+Keep the host closed after reboot until an administrator independently
+revalidates it. A fresh registration cannot clear a previous interrupted run.
 
 ## Session eviction trial
 
