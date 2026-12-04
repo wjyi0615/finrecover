@@ -52,3 +52,4 @@ backup.lock
 pgpass
 .finrecover-work-v1
 **/work/manifest.json
+!src/finrecover/profile.sql

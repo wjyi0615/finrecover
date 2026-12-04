@@ -53,7 +53,8 @@ Kubernetes, other engines, server management, dashboards and AI from Phase 5.
 
 ### 5.1-A — Trusted capture
 
-1. A1 (#13). Support patched PostgreSQL 15 with matching major tools, UTF-8,
+1. A1 (#13). See the [opt-in check and limits](backup.md#optional-object-profile-check).
+   Support patched PostgreSQL 15 with matching major tools, UTF-8,
    custom dumps and ordinary persistent public tables only. Use simple lowercase
    identifiers, int4 columns with explicit nullability, one single-column int4
    primary key per table and its standard index. Admit literal row data and a
@@ -71,8 +72,8 @@ Kubernetes, other engines, server management, dashboards and AI from Phase 5.
 3. A3. After full Restic confirmation, independently sign the exact service,
    run, snapshot, digest, source, profile and observations. Use a manually
    enrolled service signer and current protected revocations outside Restic.
-   Keep private signing material outside the restore worker. Reuse #11 after
-   approved merge. Reject missing, stale-policy, revoked, altered or mismatched
+   Keep private signing material outside the restore worker. Reuse the merged
+   #11 checks. Reject missing, stale-policy, revoked, altered or mismatched
    evidence. An upload without successful issuance remains backup-only. Report
    both outcomes without retrying or silently approving old archives.
 

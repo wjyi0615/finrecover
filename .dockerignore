@@ -5,4 +5,5 @@
 !README.md
 !LICENSE
 !src/**/*.py
+!src/finrecover/profile.sql
 !tests/**/*.py

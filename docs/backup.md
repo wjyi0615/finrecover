@@ -205,3 +205,50 @@ References: [pg_dump](https://www.postgresql.org/docs/15/app-pgdump.html),
 [libpq password files](https://www.postgresql.org/docs/15/libpq-pgpass.html),
 [Restic backup](https://restic.readthedocs.io/en/stable/040_backup.html),
 [Restic scripting JSON](https://restic.readthedocs.io/en/stable/075_scripting.html).
+
+## Optional object profile check
+
+Use a maintenance window. **This blocks writes** and can fail immediately
+on lock contention. With a dedicated synthetic database configured as
+`example-postgres`, create the ledger in that empty database.
+
+```sql
+CREATE TABLE items(id integer PRIMARY KEY, opening_units integer NOT NULL);
+CREATE TABLE movements(id integer PRIMARY KEY, item_id integer, delta integer);
+INSERT INTO items VALUES (1, 10);
+INSERT INTO movements VALUES (1, 1, 5), (2, 1, -2);
+```
+
+```sh
+finrecover backup example-postgres --check-profile --json
+```
+
+A confirmed upload adds `object_profile: postgres15-int4-v1` and
+`recovery_authorized: false` to the command result only. History and the
+manifest retain their ordinary backup formats. A profile failure exits 1
+before upload. There is no fallback. Without the option, ordinary backups
+skip these checks. Neither result proves recoverability.
+
+- Use a trusted, stable direct connection to one UTF-8 PostgreSQL 15 database.
+  Keep the server, psql, pg_dump and pg_restore patched within 15 (minimum
+  15.20). Use a stock template0 baseline with unchanged system catalogs,
+  standard public schema and built-in plpgsql only. The check assumes stock
+  bootstrap OIDs below 16384. It cannot attest to the installation or detect
+  privileged tampering. Exclude administrative changes and protect the
+  tools and private workspace throughout capture.
+- Allow only persistent public heap tables, integer columns, nullable or
+  required, and one single-column primary key with its ordinary index per
+  table. Use unquoted names starting with a lowercase ASCII letter followed
+  by lowercase letters, digits or underscores. Other objects, expressions,
+  explicit grants, dependencies or unfamiliar output can cause rejection.
+  The account must read the complete catalogs and data and acquire SHARE
+  locks. Do not grant superuser to work around rejection.
+- Catalog inspection and snapshot export share a statement after locking.
+  The locks last through pg_dump. FinRecover then streams pg_restore output
+  locally without connecting to a target. It checks definitions and integer
+  COPY records without executing SQL. Catalog output is limited to 1 MiB.
+  Different renderings can fail even for equivalent schemas.
+
+This check only covers the newly produced dump. Never use it to admit
+external archives. Complete signed observations and independent isolation
+remain mandatory before restore. See [ADR 0006](decisions/0006-recovery-core-scope.md).
