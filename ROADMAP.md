@@ -25,8 +25,9 @@ The version roadmap above remains unchanged.
 PRs #2, #4, #6, #8 and #10 established the scaffold, configuration, PostgreSQL
 backup, recovery experiments and local history. [PR #11](https://github.com/wjyi0615/finrecover/pull/11)
 added receipt checks. Product restore and verify remain unavailable. The
-[optional capture check](docs/backup.md#optional-object-profile-check) covers
-A1 only. A2 observations and A3 issuance remain separate prerequisites.
+[optional profile check](docs/backup.md#optional-object-profile-check) and
+[unsigned observations](docs/backup.md#capture-unsigned-verification-evidence)
+cover A1 and A2. Trusted issuance remains separate work in A3.
 
 | Phase | Independently reviewable outcome |
 | --- | --- |

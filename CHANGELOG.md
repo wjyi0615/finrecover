@@ -23,4 +23,7 @@
 - Phase 5.1-A1 adds an optional PostgreSQL 15 object profile check before upload.
   Restore and verify remain disabled.
 
+- Phase 5.1-A2 adds `backup --capture-evidence` for private unsigned source,
+  schema, row counts and per-table digests from the dump snapshot.
+
 No release has been published.

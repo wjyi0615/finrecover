@@ -60,3 +60,37 @@ A2 must compute complete observations in the same snapshot. A3 must bind
 them to the exact confirmed bytes and identities. Before any product write,
 require the complete signed expectations, current authorization and isolated
 target evidence under ADR 0004 and #7. A profile match alone grants nothing.
+
+## A2 unsigned observations
+
+Opt in separately because reading cluster identity needs additional permission
+and the ordered scans extend the write lock. The exporting statement captures
+the system identifier as decimal text, database OID and name, and every approved
+table definition. Each table reader imports that same snapshot under read-only
+REPEATABLE READ, as does the dump consumer for its data view. Fail on unavailable
+identity, expired snapshot, invalid rows, non-increasing keys or count mismatch.
+A stable trusted source and route remain operator prerequisites. These identifiers
+alone cannot distinguish physical clones or authenticate the producer.
+
+The record uses the existing detached message fields and compact sorted JSON.
+It binds service, run, full confirmed snapshot, archive SHA-256, source and
+`postgres15-int4-v1` to the complete `expected` map keyed by `public.<table>`.
+Each entry records ordered column names, int4 type and nullability, primary key
+name and column, row count and lowercase SHA-256. The profile fixes the schema,
+heap persistence and standard primary index. It excludes other dependencies.
+
+Hash rows in ascending numeric primary-key order. Visit columns in declared
+order, including the key. Encode NULL as one byte `00`. Encode each present
+integer as `01` followed by four signed two's-complement bytes in network order.
+For example, NULL followed by -2 contributes `00 01 ff ff ff fe`. The fixed
+schema and markers delimit rows. Hash only the concatenated bytes. An empty
+table hashes the empty byte string. Compare a separate SQL count in the same
+snapshot to the number streamed. Memory scales with bounded metadata, one row
+and input chunks. No row collection or raw COPY output is retained.
+
+Publish locally after confirmation because the snapshot ID is assigned by
+Restic. Backup success, history and file publication are separate events.
+The file is mutable and unsigned. A3 must independently protect the capture
+and signing handoff, validate exact coverage and bind trusted evidence to
+confirmed bytes. Blindly signing a local file would defeat that boundary.
+Continue to require ADR 0004 and #7 before any product restore writes.

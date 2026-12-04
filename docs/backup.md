@@ -252,3 +252,41 @@ skip these checks. Neither result proves recoverability.
 This check only covers the newly produced dump. Never use it to admit
 external archives. Complete signed observations and independent isolation
 remain mandatory before restore. See [ADR 0006](decisions/0006-recovery-core-scope.md).
+
+## Capture unsigned verification evidence
+
+Use the same maintenance window and trusted PG15 setup as the profile check.
+The backup account also needs permission to execute `pg_catalog.pg_control_system()`.
+Have an administrator review this narrow permission. Do not run as superuser
+to bypass a denial. Use one stable, direct endpoint for every connection.
+
+```sh
+finrecover backup example-postgres --capture-evidence --json
+```
+
+This includes the profile check. Ordinary backup and `--check-profile` alone
+do not collect observations. The new mode holds the write-blocking locks
+through the observations and dump. Each table requires an ordered read and
+a count in a separate read-only connection importing the dump snapshot.
+Allow time for both reads. The timeout applies per tool invocation.
+
+On success, the result includes the run ID, `"evidence":"unsigned"` and
+`"recovery_authorized":false`. Find the private file under
+`<state-dir>/<service>/<run_id>.observations.json`. The default state root is
+`~/.local/state/finrecover`. Protect this directory outside the checkout.
+The file contains database identity, schema, counts and hashes that may
+reveal sensitive information. Do not publish it or paste it into logs.
+The CLI omits those details. Restic and SQLite formats are unchanged.
+
+- Capture and size checks must succeed before upload. The 64 KiB limit
+  matches the existing detached receipt reader.
+- Only after Restic confirms the full snapshot and SQLite records success
+  does FinRecover publish the complete file with mode 0600 and no overwrite.
+  Use a private local filesystem supporting hard links and directory sync.
+- A crash can leave a successful backup without evidence. If publication
+  fails, the command exits 1 and backup history remains successful. Inspect
+  the run and local files before retrying. Treat missing or uncertain evidence
+  as backup-only. A later database read cannot recreate that snapshot.
+- There is no signature or automatic retention. Keep files private and manage
+  their lifetime separately. Never authorize recovery or sign a file based on
+  its presence. See [the encoding and trust limits](decisions/0006-recovery-core-scope.md#a2-unsigned-observations).

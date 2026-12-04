@@ -64,7 +64,8 @@ Kubernetes, other engines, server management, dashboards and AI from Phase 5.
    rejection against real catalogs and emitted definitions. Prevent concurrent
    DDL substitution through capture. Fail closed if the exact archive cannot be
    approved. A table label or digest alone cannot authorize SQL.
-2. A2. Reuse the exported snapshot experiment. Capture cluster ID, database
+2. A2 (#16). See [unsigned capture](backup.md#capture-unsigned-verification-evidence).
+   Reuse the exported snapshot experiment. Capture cluster ID, database
    OID/name, complete schema, counts and per-table SHA-256 in the same consistent
    view as pg_dump. Stream rows in primary key order with explicit null markers
    and network-order integers in column order. Test concurrent changes, empty
