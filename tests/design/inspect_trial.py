@@ -5,18 +5,25 @@ from pathlib import Path
 
 from finrecover.enrollment import REGISTRATION, STATE, inspect_once
 
+
+def require_denied(path):
+    try:
+        path.stat()
+    except PermissionError:
+        return
+    raise AssertionError("Worker could traverse a private authority directory.")
+
+
 if __name__ == "__main__":
+    print("trial: checking worker isolation", flush=True)
     assert (
         not {"DATABASE_URL", "RESTIC_PASSWORD", "RESTIC_REPOSITORY", "PGPASSWORD"}
         & os.environ.keys()
     )
-    assert not Path("/handoff/archive").exists()
+    require_denied(Path("/handoff/archive"))
     assert not os.access(REGISTRATION, os.W_OK)
     assert STATE.is_dir() and not os.access(STATE, os.X_OK)
+    print("trial: starting enrolled inspection", flush=True)
     inspect_once("example-postgres", "trial")
-    try:
-        (STATE / "runs").stat()
-    except PermissionError:
-        pass
-    else:
-        raise AssertionError("Worker could traverse the private authority state.")
+    require_denied(STATE / "runs")
+    print("trial: inspection completed with private state inaccessible", flush=True)
