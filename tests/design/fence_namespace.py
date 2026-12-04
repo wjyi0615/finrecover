@@ -29,9 +29,14 @@ def controller(root):
         # Only the synthetic bootstrap peer can connect. No loader gets LOGIN.
         cluster.sql(f"ALTER DATABASE {cluster.database} ALLOW_CONNECTIONS true")
         (root / "ready").touch(mode=0o600, exist_ok=False)
+        state = (
+            "state='idle in transaction'"
+            if root.name in ("stalled", "external")
+            else "state='active' AND wait_event='PgSleep'"
+        )
         query = f"""SELECT count(*) FROM pg_stat_activity
                     WHERE datname='{cluster.database}' AND application_name='trial_witness'
-                    AND state='active' AND wait_event='PgSleep' AND backend_xid IS NOT NULL"""
+                    AND {state} AND backend_xid IS NOT NULL"""
         until(lambda: cluster.sql(query) == b"1", cluster.deadline)
         print("transaction active", flush=True)
         time.sleep(60)
@@ -58,6 +63,14 @@ def supervise(root, fault):
         raise RuntimeError("Fault preconditions lost.")
     if fault == "supervisor":
         os._exit(72)
+    if fault in ("stalled", "external"):
+        (root / "deadline").write_text(str(deadline))
+        (root / "armed").touch(exist_ok=False)
+        try:
+            child.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            os._exit(71)
+        raise RuntimeError("Controller exited before expiry.")
     if fault == "controller":
         child.kill()
         if child.wait(timeout=5) == -signal.SIGKILL:
@@ -86,20 +99,75 @@ def interrupted_run(root):
     return root / epoch
 
 
+def client_env(run):
+    return {
+        **tool_environment(run),
+        "PGHOST": str(run / "s"),
+        "PGPORT": "5432",
+        "PGCONNECT_TIMEOUT": "3",
+        "PGAPPNAME": "trial_witness",
+    }
+
+
 def client(run, sql, database):
     return subprocess.run(
         ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-d", database],
         input=sql,
-        env={
-            **tool_environment(run),
-            "PGHOST": str(run / "s"),
-            "PGPORT": "5432",
-            "PGCONNECT_TIMEOUT": "3",
-            "PGAPPNAME": "trial_witness",
-        },
+        env=client_env(run),
         capture_output=True,
         timeout=50,
     )
+
+
+def confirm_stopped(root):
+    # Run inside the disposable namespace from a separate process.
+    status = Path("/proc/1/status").read_text()
+    if not re.search(r"^State:\s+T\s", status, re.MULTILINE):
+        raise RuntimeError("Supervisor was not stopped.")
+    if time.monotonic() >= float((root / "deadline").read_text()):
+        raise RuntimeError("Suspension was too late.")
+    (root / "stopped").touch(exist_ok=False)
+
+
+def suspended_witness(root):
+    until((root / "ready").exists, time.monotonic() + 35)
+    run = interrupted_run(root)
+    with subprocess.Popen(
+        ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-d", "drill_" + run.name],
+        env=client_env(run),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as session:
+        try:
+
+            def insert(value):
+                session.stdin.write(
+                    f"INSERT INTO public.pending VALUES ({value}) RETURNING id;\n".encode()
+                )
+                session.stdin.flush()
+                with selectors.DefaultSelector() as ready:
+                    ready.register(session.stdout, selectors.EVENT_READ)
+                    if not ready.select(5) or session.stdout.readline() != f"{value}\n".encode():
+                        raise RuntimeError("Expected a live transaction.")
+
+            session.stdin.write(b"BEGIN;\nCREATE TABLE public.pending(id int);\n")
+            insert(1)
+            until((root / "stopped").exists, time.monotonic() + 35)
+            deadline = float((root / "deadline").read_text())
+            if root.name == "stalled":
+                until(lambda: time.monotonic() > deadline, deadline + 5)
+                insert(2)
+            session.stdin.write(b"SELECT pg_sleep(90);\n")
+            session.stdin.flush()
+            (root / "observed").touch(exist_ok=False)
+            if session.wait(timeout=40) != 2:
+                raise RuntimeError("Expected connection loss.")
+            if root.name == "external" and time.monotonic() >= deadline:
+                raise RuntimeError("External termination missed the deadline.")
+        finally:
+            if session.poll() is None:
+                session.kill()
 
 
 def witness(root):
@@ -150,7 +218,7 @@ def restart(root):
 
 if __name__ == "__main__":
     action, fault = sys.argv[1:]
-    if fault not in ("controller", "expiry", "supervisor"):
+    if fault not in ("controller", "expiry", "supervisor", "stalled", "external"):
         raise ValueError("Unknown trial.")
     root = Path("/trial") / fault
     if action == "supervise":
@@ -159,6 +227,10 @@ if __name__ == "__main__":
         controller(root)
     elif action == "witness":
         witness(root)
+    elif action == "suspended-witness":
+        suspended_witness(root)
+    elif action == "confirm-stopped":
+        confirm_stopped(root)
     elif action == "restart":
         restart(root)
     else:
