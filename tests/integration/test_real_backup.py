@@ -567,9 +567,18 @@ def test_profile_capture(setup):
     raw = execute(checked, env, root)
     result = safe_result(raw, env)["result"]
     assert result["object_profile"] == "postgres15-int4-v1" and not result["recovery_authorized"]
+    snapshot_id = result["snapshot_id"]
+    stored = execute(["restic", "dump", snapshot_id, "/database.dump"], env, root)
+    manifest = json.loads(execute(["restic", "dump", snapshot_id, "/manifest.json"], env, root))
+    assert (
+        hashlib.sha256(stored).hexdigest() == result["archive_sha256"] == manifest["archive_sha256"]
+    )
+    assert "object_profile" not in manifest and "recovery_authorized" not in manifest
+    (root / "database.dump").write_bytes(stored)
     with (root / "lock").open("wb") as lock:
         with capture_catalog(env, root, 10, lock.fileno()) as (snapshot, tables):
             assert set(tables) == {"items", "movements"}
+            inspect_archive(tables, render_env, root, 10, lock.fileno())
             blocked = subprocess.run(
                 [
                     "psql",
@@ -645,6 +654,7 @@ def test_profile_capture(setup):
     sql("ALTER TABLE items ALTER COLUMN opening_units SET DEFAULT 99")
     rejected = execute(checked, env, root, expected=1)
     assert not safe_result(rejected, env)["ok"]
+    assert not (root / "state" / "example-postgres" / "work").exists()
     assert sorted(row["status"] for row in history_rows(root)) == ["failed", "succeeded"]
     assert len(json.loads(execute(["restic", "--json", "snapshots"], env, root))) == 1
     ordinary = safe_result(execute(command(setup), env, root), env)["result"]
