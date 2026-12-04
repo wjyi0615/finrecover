@@ -558,3 +558,53 @@ def test_evidence_never_replaces_existing_link(tmp_path):
     with pytest.raises(FileExistsError):
         _publish_evidence(work, "run", b"new")
     assert original.read_bytes() == b"unchanged"
+
+
+@pytest.mark.parametrize("failure", ["upload", "readback", "publish"])
+def test_signed_capture_never_retries_or_relabels_confirmed_upload(
+    settings, tmp_path, monkeypatch, failure
+):
+    calls = []
+    state = tmp_path / "state"
+    service = settings.services[0]
+
+    def capture(command, env, work, *args, **kwargs):
+        assert kwargs["capture_evidence"]
+        (work / "database.dump").write_bytes(b"PGDMPsynthetic")
+        return {"source": {}, "expected": {}}
+
+    def upload(*args):
+        calls.append("upload")
+        if failure == "upload":
+            raise OperationError("unconfirmed upload")
+        return "a" * 64
+
+    def issue(*args):
+        calls.append("issue")
+        if failure == "readback":
+            raise OperationError("readback failed")
+        return b"synthetic"
+
+    def deny(*args, **kwargs):
+        calls.append("publish")
+        raise OSError("private-canary")
+
+    monkeypatch.setattr("finrecover.backup.checked_dump", capture)
+    monkeypatch.setattr("finrecover.backup._upload", upload)
+    monkeypatch.setattr("finrecover.issuance._issue_live", issue)
+    monkeypatch.setattr("finrecover.backup._publish_evidence", deny)
+    if failure == "upload":
+        with pytest.raises(OperationError):
+            backup_service(settings, service, state, 5, sign_receipt=True)
+        assert calls == ["upload"]
+    else:
+        result = backup_service(settings, service, state, 5, sign_receipt=True)
+        assert calls == (
+            ["upload", "issue"] if failure == "readback" else ["upload", "issue", "publish"]
+        )
+        assert result["backup"] == "succeeded" and result["evidence"] == "unconfirmed"
+        assert result["recovery_authorized"] is False and "private-canary" not in str(result)
+    with closing(sqlite3.connect(state / "history.sqlite3")) as db:
+        assert db.execute("SELECT status FROM jobs").fetchall() == [
+            ("failed" if failure == "upload" else "succeeded",)
+        ]

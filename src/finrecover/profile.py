@@ -124,6 +124,7 @@ class ArchiveCheck:
 
     def __init__(self, tables):
         self.blocks = {}
+        self.counts = {}
         self.phase = 0
         for name, (constraint, key, fields) in tables.items():
             columns = [
@@ -136,7 +137,7 @@ class ArchiveCheck:
             )
             self.blocks[f"COPY public.{name} ({', '.join(fields)}) FROM stdin;"] = (
                 [],
-                list(fields.values()),
+                (name, list(fields.values())),
             )
             self.blocks[f"ALTER TABLE ONLY public.{name}"] = (
                 [f"    ADD CONSTRAINT {constraint} PRIMARY KEY ({key});"],
@@ -164,7 +165,9 @@ class ArchiveCheck:
                 self.copy = None
                 return
             try:
-                parse_row(line, self.copy)
+                name, required = self.copy
+                parse_row(line, required)
+                self.counts["public." + name] += 1
             except OperationError:
                 raise OperationError(ERROR) from None
             return
@@ -184,6 +187,8 @@ class ArchiveCheck:
             require(phase >= self.phase)
             self.phase = phase
             self.pending, self.copy = self.blocks.pop(line)
+            if self.copy is not None:
+                self.counts["public." + self.copy[0]] = 0
         else:
             require(line == r"\unrestrict " + self.token)
             self.done = True
@@ -196,15 +201,17 @@ def _local_env(env):
     return {key: env[key] for key in ("PATH", "LANG", "LC_ALL", "HOME", "TMPDIR")}
 
 
+def _check_tool(tool, env, work, timeout, lock_fd):
+    version = run_tool(
+        [tool, "--version"], _local_env(env), work, timeout, "profile tool version", lock_fd
+    )
+    match = re.fullmatch(tool.encode() + rb" \(PostgreSQL\) 15\.(\d{1,4})(?: [^\r\n]+)?\n", version)
+    require(match and int(match[1]) >= 20)
+
+
 def checked_dump(command, env, work, timeout, lock_fd, *, capture_evidence=False):
     for tool in ("psql", "pg_dump", "pg_restore"):
-        version = run_tool(
-            [tool, "--version"], _local_env(env), work, timeout, "profile tool version", lock_fd
-        )
-        match = re.fullmatch(
-            tool.encode() + rb" \(PostgreSQL\) 15\.(\d{1,4})(?: [^\r\n]+)?\n", version
-        )
-        require(match and int(match[1]) >= 20)
+        _check_tool(tool, env, work, timeout, lock_fd)
     observations = None
     with capture_catalog(env, work, timeout, lock_fd, capture_identity=capture_evidence) as (
         snapshot,
@@ -222,16 +229,21 @@ def checked_dump(command, env, work, timeout, lock_fd, *, capture_evidence=False
     return observations
 
 
-def inspect_archive(tables, env, work, timeout, lock_fd):
+def inspect_archive(tables, env, work, timeout, lock_fd, *, archive=None):
+    if archive is not None:
+        # A separate reader may have different tools from the capture host.
+        _check_tool("pg_restore", env, work, timeout, lock_fd)
     check = ArchiveCheck(tables)
     # Render locally without a database connection or source credentials.
     run_tool(
-        ["pg_restore", "--no-owner", "--file=-", "database.dump"],
+        ["pg_restore", "--no-owner", "--file=-"] + (["database.dump"] if archive is None else []),
         _local_env(env),
         work,
         timeout,
         "archive profile inspection",
         lock_fd,
+        stdin_file=archive,
         stdout_chunk=check.feed,
     )
     check.finish()
+    return check.counts

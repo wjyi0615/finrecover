@@ -242,14 +242,15 @@ def _evidence_bytes(manifest, observations, snapshot):
     return data
 
 
-def _publish_evidence(work, run_id, data):
+def _publish_evidence(work, run_id, data, *, signed=False):
     # Publish a complete private file without replacing any existing entry.
-    staged = work / "unsigned.observations.json"
+    suffix = "receipt" if signed else "observations"
+    staged = work / "evidence.tmp"
     with open(staged, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
-    os.link(staged, work.parent / f"{run_id}.observations.json")
+    os.link(staged, work.parent / f"{run_id}.{suffix}.json")
     directory = os.open(work.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fsync(directory)
@@ -408,7 +409,9 @@ def backup_service(
     *,
     check_profile: bool = False,
     capture_evidence: bool = False,
+    sign_receipt: bool = False,
 ) -> dict:
+    capture_evidence = capture_evidence or sign_receipt
     state = state.absolute()
     with open_history(state) as jobs, service_lock(state, service.name) as (directory, lock_fd):
         _reconcile(jobs, service.name, directory, lock_fd)
@@ -481,7 +484,26 @@ def backup_service(
                     result["object_profile"] = PROFILE
                     result["recovery_authorized"] = False
                 confirmed = True
-                if capture_evidence:
+                if sign_receipt:
+                    # Only this live capture may enter issuance. Never load saved observations.
+                    from finrecover.issuance import _issue_live
+
+                    result["backup"] = "succeeded"
+                    try:
+                        message = _evidence_bytes(manifest, observations, identifier)
+                        bundle = _issue_live(config, work, message, timeout, lock_fd)
+                        _publish_evidence(work, run_id, bundle, signed=True)
+                    except (OperationError, OSError, KeyboardInterrupt) as exc:
+                        result["evidence"] = "unconfirmed"
+                        result["message"] = (
+                            "Backup succeeded. Treat it as backup-only. Check enrollment, "
+                            "repository readback and private publication before retrying."
+                        )
+                        if isinstance(exc, OperationError):
+                            result["message"] += " " + str(exc)
+                    else:
+                        result["evidence"] = "signed"
+                elif capture_evidence:
                     try:
                         _publish_evidence(
                             work, run_id, _evidence_bytes(manifest, observations, identifier)

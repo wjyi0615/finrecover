@@ -127,3 +127,35 @@ def observe_tables(snapshot, tables, env, work, timeout, lock_fd):
             **digest.finish(),
         }
     return expected
+
+
+def expected_schema(expected):
+    """Reconstruct the exact archive grammar required by a PG15 receipt."""
+    _require(isinstance(expected, dict) and expected)
+    tables = {}
+    for qualified, table in expected.items():
+        schema, _, name = qualified.partition(".")
+        _require(schema == "public" and IDENTIFIER.fullmatch(name))
+        _require(
+            isinstance(table, dict)
+            and table.keys() == {"columns", "primary_key", "row_count", "sha256"}
+        )
+        _require(type(table["row_count"]) is int and 0 <= table["row_count"] < 2**63)
+        digest = table["sha256"]
+        _require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest))
+        if not table["row_count"]:
+            _require(digest == hashlib.sha256(b"").hexdigest())
+        fields = {}
+        _require(isinstance(table["columns"], list))
+        for column in table["columns"]:
+            _require(isinstance(column, dict) and column.keys() == {"name", "type", "nullable"})
+            col = column["name"]
+            _require(isinstance(col, str) and IDENTIFIER.fullmatch(col) and col not in fields)
+            _require(column["type"] == "int4" and type(column["nullable"]) is bool)
+            fields[col] = not column["nullable"]
+        pk = table["primary_key"]
+        _require(isinstance(pk, dict) and pk.keys() == {"name", "column"})
+        _require(isinstance(pk["name"], str) and IDENTIFIER.fullmatch(pk["name"]))
+        _require(isinstance(pk["column"], str) and fields.get(pk["column"]) is True)
+        tables[name] = (pk["name"], pk["column"], fields)
+    return tables
