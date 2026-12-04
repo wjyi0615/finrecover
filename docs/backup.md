@@ -269,6 +269,10 @@ do not collect observations. The new mode holds the write-blocking locks
 through the observations and dump. Each table requires an ordered read and
 a count in a separate read-only connection importing the dump snapshot.
 Allow time for both reads. The timeout applies per tool invocation.
+Even routine VACUUM or ANALYZE can conflict with the immediate SHARE lock,
+especially after a bulk load. Schedule capture after conflicting maintenance
+finishes. A lock refusal stops capture before upload. Leave maintenance and
+the lock checks enabled.
 
 On success, the result includes the run ID, `"evidence":"unsigned"` and
 `"recovery_authorized":false`. Find the private file under

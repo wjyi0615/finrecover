@@ -745,13 +745,21 @@ def test_unsigned_snapshot_observations(setup):
     ):
         try:
             exporter.stdin.write(
-                b"BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT pg_export_snapshot();\n"
+                b"BEGIN ISOLATION LEVEL REPEATABLE READ; "
+                b"LOCK TABLE empty IN SHARE UPDATE EXCLUSIVE MODE; "
+                b"SELECT pg_export_snapshot();\n"
             )
             exporter.stdin.flush()
             with selectors.DefaultSelector() as ready:
                 ready.register(exporter.stdout, selectors.EVENT_READ)
                 assert ready.select(10)
             snapshot = exporter.stdout.readline().decode().strip()
+            # Model the conflicting lock used by routine table maintenance.
+            # Production capture must fail immediately and publish nothing.
+            denied = execute(checked, env, root, expected=1, timeout=15)
+            assert not safe_result(denied, env)["ok"]
+            assert list(directory.glob("*.observations.json")) == [path]
+            assert len(json.loads(execute(["restic", "--json", "snapshots"], env, root))) == 1
             sql("UPDATE items SET units=999 WHERE id=-1")
             captured = observe_tables(snapshot, tables, env, root, 10, lock.fileno())
             assert captured["public.items"] == expected["public.items"]
@@ -772,6 +780,9 @@ def test_unsigned_snapshot_observations(setup):
 
     # COPY stdout exceeds the ordinary 4 MiB diagnostic cap.
     sql("INSERT INTO empty SELECT n FROM generate_series(1,700000) n")
+    # Finish bulk-load maintenance before testing the uncontended path.
+    # VACUUM conflicts with the profile's deliberate SHARE NOWAIT lock.
+    sql("VACUUM (ANALYZE) public.empty")
     second = safe_result(execute(checked, env, root, timeout=120), env)["result"]
     large = json.loads((directory / (second["run_id"] + ".observations.json")).read_bytes())
     digest = hashlib.sha256()
