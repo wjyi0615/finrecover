@@ -13,6 +13,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import pytest
 import yaml
@@ -541,3 +542,110 @@ def test_latest_failure_preserves_previous_confirmed_backup(setup):
     snapshots = safe_result(execute(command(setup, "snapshots", service), env, root), env)
     assert [row["snapshot_id"] for row in snapshots["result"]] == [saved["snapshot_id"]]
     assert query("history", service) == recent
+
+
+def test_profile_capture(setup):
+    from finrecover.process import OperationError
+    from finrecover.profile import capture_catalog, inspect_archive
+
+    root, env, _, _ = setup
+    database = "ledger_" + uuid4().hex
+    execute(["createdb", "-T", "template0", "-E", "UTF8", database], env, root)
+    env["PGDATABASE"] = database
+    env["DATABASE_URL"] = urlsplit(env["DATABASE_URL"])._replace(path="/" + database).geturl()
+    render_env = {**env, "LANG": "C", "LC_ALL": "C", "TMPDIR": str(root)}
+
+    def sql(statement):
+        return execute(["psql", "-XAtw", "-v", "ON_ERROR_STOP=1", "-c", statement], env, root)
+
+    sql(
+        "CREATE TABLE items(id integer PRIMARY KEY, opening_units integer NOT NULL);"
+        "CREATE TABLE movements(id integer PRIMARY KEY, item_id integer, delta integer);"
+        "INSERT INTO items VALUES(1,10); INSERT INTO movements VALUES(1,1,5),(2,1,-2)"
+    )
+    checked = [*command(setup, timeout="10"), "--check-profile"]
+    raw = execute(checked, env, root)
+    result = safe_result(raw, env)["result"]
+    assert result["object_profile"] == "postgres15-int4-v1" and not result["recovery_authorized"]
+    with (root / "lock").open("wb") as lock:
+        with capture_catalog(env, root, 10, lock.fileno()) as (snapshot, tables):
+            assert set(tables) == {"items", "movements"}
+            blocked = subprocess.run(
+                [
+                    "psql",
+                    "-XAtw",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-v",
+                    "VERBOSITY=verbose",
+                    "-c",
+                    "SET lock_timeout='200ms'; ALTER TABLE items ADD COLUMN hidden text",
+                ],
+                env=env,
+                cwd=root,
+                capture_output=True,
+                timeout=5,
+            )
+            assert blocked.returncode != 0 and b"55P03" in blocked.stderr
+            sql("CREATE TABLE later(id text)")
+            execute(["pg_dump", "-Fc", "--snapshot", snapshot, "-f", "database.dump"], env, root)
+            assert b"later" not in execute(["pg_restore", "-l", "database.dump"], env, root)
+        inspect_archive(tables, render_env, root, 10, lock.fileno())
+        sql("DROP TABLE later")
+        for create, remove in [
+            ("CREATE TABLE extra(id text PRIMARY KEY)", "DROP TABLE extra"),
+            ("CREATE TABLE extra(id int)", "DROP TABLE extra"),
+            ("CREATE TABLE extra(a int,b int,PRIMARY KEY(a,b))", "DROP TABLE extra"),
+            (
+                "ALTER TABLE items ALTER COLUMN opening_units SET DEFAULT 99",
+                "ALTER TABLE items ALTER COLUMN opening_units DROP DEFAULT",
+            ),
+            ("CREATE TABLE extra(id int PRIMARY KEY DEFAULT 1)", "DROP TABLE extra"),
+            ("CREATE TABLE extra(id int PRIMARY KEY REFERENCES items)", "DROP TABLE extra"),
+            ("CREATE UNLOGGED TABLE extra(id int PRIMARY KEY)", "DROP TABLE extra"),
+            ("CREATE SCHEMA extra", "DROP SCHEMA extra"),
+            ("CREATE SEQUENCE extra", "DROP SEQUENCE extra"),
+            ("CREATE TYPE extra AS ENUM ('x')", "DROP TYPE extra"),
+            ("CREATE VIEW extra AS SELECT * FROM items", "DROP VIEW extra"),
+            ("CREATE INDEX extra ON items(opening_units)", "DROP INDEX extra"),
+            (
+                "CREATE FUNCTION extra() RETURNS int LANGUAGE SQL AS 'SELECT 1'",
+                "DROP FUNCTION extra()",
+            ),
+            ("CREATE EXTENSION hstore", "DROP EXTENSION hstore"),
+            (
+                "CREATE FUNCTION extra() RETURNS trigger LANGUAGE plpgsql "
+                "AS 'BEGIN RETURN NEW; END'; "
+                "CREATE TRIGGER changed BEFORE INSERT ON items FOR EACH ROW "
+                "EXECUTE FUNCTION extra()",
+                "DROP TRIGGER changed ON items; DROP FUNCTION extra()",
+            ),
+            (
+                "CREATE TABLE extra(id int PRIMARY KEY, x int GENERATED ALWAYS AS (id+1) STORED)",
+                "DROP TABLE extra",
+            ),
+            (
+                "CREATE RULE extra AS ON DELETE TO items DO INSTEAD NOTHING",
+                "DROP RULE extra ON items",
+            ),
+            (
+                "ALTER TABLE items ENABLE ROW LEVEL SECURITY",
+                "ALTER TABLE items DISABLE ROW LEVEL SECURITY",
+            ),
+        ]:
+            sql(create)
+            with pytest.raises(OperationError), capture_catalog(env, root, 10, lock.fileno()):
+                pytest.fail("unsupported catalog accepted")
+            execute(["pg_dump", "-Fc", "-f", "database.dump"], env, root)
+            with pytest.raises(OperationError, match="object profile"):
+                inspect_archive(tables, render_env, root, 10, lock.fileno())
+            sql(remove)
+        with capture_catalog(env, root, 10, lock.fileno()) as (_, clean):
+            assert clean == tables
+    sql("ALTER TABLE items ALTER COLUMN opening_units SET DEFAULT 99")
+    rejected = execute(checked, env, root, expected=1)
+    assert not safe_result(rejected, env)["ok"]
+    assert sorted(row["status"] for row in history_rows(root)) == ["failed", "succeeded"]
+    assert len(json.loads(execute(["restic", "--json", "snapshots"], env, root))) == 1
+    ordinary = safe_result(execute(command(setup), env, root), env)["result"]
+    assert "object_profile" not in ordinary

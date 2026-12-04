@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from finrecover.config import Config, ConfigError, Service
 from finrecover.history import History, HistoryError, open_history
 from finrecover.process import OperationError, ToolTimeout, run_tool
+from finrecover.profile import checked_dump
 
 
 def required_env(name: str) -> str:
@@ -183,19 +184,22 @@ def _workspace(directory: Path):
 
 
 def _dump(
-    service: str, run_id: str, pg_env: dict[str, str], work: Path, timeout: float, lock_fd: int
+    service: str,
+    run_id: str,
+    pg_env: dict[str, str],
+    work: Path,
+    timeout: float,
+    lock_fd: int,
+    check_profile: bool = False,
 ) -> dict:
     started = utc_now()
     archive = work / "database.dump"
     archive.touch(mode=0o600)
-    run_tool(
-        ["pg_dump", "--format=custom", "--no-password", "--file=database.dump"],
-        pg_env,
-        work,
-        timeout,
-        "pg_dump",
-        lock_fd,
-    )
+    command = ["pg_dump", "--format=custom", "--no-password", "--file=database.dump"]
+    if check_profile:
+        checked_dump(command, pg_env, work, timeout, lock_fd)
+    else:
+        run_tool(command, pg_env, work, timeout, "pg_dump", lock_fd)
     with archive.open("rb") as stream:
         if stream.read(5) != b"PGDMP":
             raise OperationError("pg_dump did not produce a custom-format archive.")
@@ -360,7 +364,9 @@ def _reconcile(jobs: History, service: str, directory: Path, fd: int) -> None:
         )
 
 
-def backup_service(config: Config, service: Service, state: Path, timeout: float) -> dict:
+def backup_service(
+    config: Config, service: Service, state: Path, timeout: float, *, check_profile: bool = False
+) -> dict:
     state = state.absolute()
     with open_history(state) as jobs, service_lock(state, service.name) as (directory, lock_fd):
         _reconcile(jobs, service.name, directory, lock_fd)
@@ -377,7 +383,9 @@ def backup_service(config: Config, service: Service, state: Path, timeout: float
                 jobs.start(service.name, job_id=run_id)
                 timer = time.monotonic()
                 try:
-                    manifest = _dump(service.name, run_id, pg_env, work, timeout, lock_fd)
+                    manifest = _dump(
+                        service.name, run_id, pg_env, work, timeout, lock_fd, check_profile
+                    )
                     # Change only the stage byte. A torn/truncated record cannot
                     # be mistaken for a shorter pre-upload record.
                     _write_record(lock_fd, b"U")
@@ -415,6 +423,9 @@ def backup_service(config: Config, service: Service, state: Path, timeout: float
                     archive_bytes=manifest["archive_bytes"],
                     archive_sha256=manifest["archive_sha256"],
                 )
+                if check_profile:
+                    result["object_profile"] = "postgres15-int4-v1"
+                    result["recovery_authorized"] = False
                 confirmed = True
                 return result
         except (OSError, KeyboardInterrupt):

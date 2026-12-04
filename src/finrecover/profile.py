@@ -1,0 +1,219 @@
+"""Narrow PostgreSQL 15 capture checks. A match grants no restore authority."""
+
+import json
+import os
+import re
+import selectors
+import subprocess
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from finrecover.process import OperationError, ToolTimeout, run_tool
+
+ERROR = "Cannot establish the PostgreSQL 15 recovery object profile."
+MAX_METADATA = 1024 * 1024
+
+
+def require(condition):
+    if not condition:
+        raise OperationError(ERROR)
+
+
+def identifier(value):
+    require(isinstance(value, str) and re.fullmatch("[a-z][a-z0-9_]{0,62}", value))
+    return value
+
+
+def catalog(raw):
+    try:
+        payload = json.loads(raw)
+        require(isinstance(payload, list))
+        snapshot, rows = payload
+        require(isinstance(snapshot, str) and re.fullmatch("[0-9A-F]+-[0-9A-F]+-[0-9]+", snapshot))
+        require(isinstance(rows, list) and rows)
+        tables = {}
+        for row in rows:
+            require(isinstance(row, list))
+            name, constraint, key, columns = row
+            require(identifier(name) not in tables and isinstance(columns, list))
+            fields = {}
+            for pair in columns:
+                require(isinstance(pair, list))
+                column, required = pair
+                require(identifier(column) not in fields and type(required) is bool)
+                fields[column] = required
+            require(fields.get(identifier(key)))
+            tables[name] = (identifier(constraint), key, fields)
+        return snapshot, tables
+    except (ValueError, TypeError, RecursionError):
+        raise OperationError(ERROR) from None
+
+
+def _read_catalog(process, timeout):
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        while not data.endswith(b"END\n"):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise ToolTimeout("Profile inspection timed out.")
+            chunk = os.read(process.stdout.fileno(), 65536)
+            require(chunk and len(data) + len(chunk) <= MAX_METADATA)
+            data.extend(chunk)
+    return catalog(data[:-4])
+
+
+@contextmanager
+def capture_catalog(env, work, timeout, lock_fd):
+    # The second input keeps the transaction alive until the dump has exited.
+    script = Path(__file__).with_name("profile.sql")
+    with subprocess.Popen(
+        ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-f", str(script), "-f", "-"],
+        cwd=work,
+        env={
+            **env,
+            "PGOPTIONS": f"-c search_path=pg_catalog -c statement_timeout={int(timeout * 1000)}",
+        },
+        pass_fds=(lock_fd,),
+        start_new_session=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        try:
+            yield _read_catalog(process, timeout)
+            output, _ = process.communicate(b"SELECT 1; ROLLBACK;\n", timeout=timeout)
+            require(process.returncode == 0 and output == b"1\n")
+        except subprocess.TimeoutExpired:
+            raise ToolTimeout("Profile inspection timed out.") from None
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+HEADER = """SET statement_timeout = 0;
+SET lock_timeout = 0;
+SET idle_in_transaction_session_timeout = 0;
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+SELECT pg_catalog.set_config('search_path', '', false);
+SET check_function_bodies = false;
+SET xmloption = content;
+SET client_min_messages = warning;
+SET row_security = off;
+SET default_tablespace = '';
+SET default_table_access_method = heap;""".splitlines()
+
+
+class ArchiveCheck:
+    """Consume only the exact PG15 rendering and integer COPY records. Never execute SQL."""
+
+    def __init__(self, tables):
+        self.blocks = {}
+        self.phase = 0
+        for name, (constraint, key, fields) in tables.items():
+            columns = [
+                f"    {col} integer" + (" NOT NULL" if required else "")
+                for col, required in fields.items()
+            ]
+            self.blocks[f"CREATE TABLE public.{name} ("] = (
+                ",\n".join(columns).splitlines() + [");"],
+                None,
+            )
+            self.blocks[f"COPY public.{name} ({', '.join(fields)}) FROM stdin;"] = (
+                [],
+                list(fields.values()),
+            )
+            self.blocks[f"ALTER TABLE ONLY public.{name}"] = (
+                [f"    ADD CONSTRAINT {constraint} PRIMARY KEY ({key});"],
+                None,
+            )
+        self.pending = []
+        self.copy = None
+        self.token = None
+        self.done = False
+        self.tail = b""
+
+    def feed(self, chunk):
+        lines = (self.tail + chunk).split(b"\n")
+        self.tail = lines.pop()
+        require(len(self.tail) <= MAX_METADATA)
+        for line in lines:
+            try:
+                self.line(line.decode("ascii"))
+            except UnicodeError:
+                raise OperationError(ERROR) from None
+
+    def line(self, line):
+        if self.copy is not None:
+            if line == r"\.":
+                self.copy = None
+                return
+            values = line.split("\t")
+            require(len(values) == len(self.copy))
+            for value, required in zip(values, self.copy, strict=True):
+                if value == r"\N":
+                    require(not required)
+                else:
+                    require(
+                        re.fullmatch(r"-?(0|[1-9][0-9]{0,9})", value)
+                        and -(2**31) <= int(value) < 2**31
+                    )
+            return
+        require("\r" not in line and "\0" not in line)
+        if not line or line.startswith("--"):
+            return
+        require(not self.done)
+        if self.token is None:
+            require(re.fullmatch(r"\\restrict [a-zA-Z0-9]+", line))
+            self.token = line.split()[1]
+            self.pending = HEADER.copy()
+        elif self.pending:
+            require(line == self.pending.pop(0))
+        elif self.blocks:
+            require(line in self.blocks)
+            phase = {"CREATE": 0, "COPY": 1, "ALTER": 2}[line.split()[0]]
+            require(phase >= self.phase)
+            self.phase = phase
+            self.pending, self.copy = self.blocks.pop(line)
+        else:
+            require(line == r"\unrestrict " + self.token)
+            self.done = True
+
+    def finish(self):
+        require(self.done and not self.tail)
+
+
+def _local_env(env):
+    return {key: env[key] for key in ("PATH", "LANG", "LC_ALL", "HOME", "TMPDIR")}
+
+
+def checked_dump(command, env, work, timeout, lock_fd):
+    for tool in ("psql", "pg_dump", "pg_restore"):
+        version = run_tool(
+            [tool, "--version"], _local_env(env), work, timeout, "profile tool version", lock_fd
+        )
+        match = re.fullmatch(
+            tool.encode() + rb" \(PostgreSQL\) 15\.(\d{1,4})(?: [^\r\n]+)?\n", version
+        )
+        require(match and int(match[1]) >= 20)
+    with capture_catalog(env, work, timeout, lock_fd) as (snapshot, tables):
+        run_tool([*command, "--snapshot", snapshot], env, work, timeout, "pg_dump", lock_fd)
+    inspect_archive(tables, env, work, timeout, lock_fd)
+
+
+def inspect_archive(tables, env, work, timeout, lock_fd):
+    check = ArchiveCheck(tables)
+    # Render locally without a database connection or source credentials.
+    run_tool(
+        ["pg_restore", "--no-owner", "--file=-", "database.dump"],
+        _local_env(env),
+        work,
+        timeout,
+        "archive profile inspection",
+        lock_fd,
+        stdout_chunk=check.feed,
+    )
+    check.finish()

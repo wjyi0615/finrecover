@@ -20,4 +20,7 @@
   Backups now require writable private state. Review unfinished jobs before
   upgrading and follow the [crash guidance](docs/backup.md#after-a-controller-crash).
 
+- Phase 5.1-A1 adds an optional PostgreSQL 15 object profile check before upload.
+  Restore and verify remain disabled.
+
 No release has been published.

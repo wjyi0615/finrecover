@@ -23,9 +23,10 @@ The user outcome is an installed backup → restore → verify → history workf
 The version roadmap above remains unchanged.
 
 PRs #2, #4, #6, #8 and #10 established the scaffold, configuration, PostgreSQL
-backup, recovery experiments and local history. At planning baseline 1a5ca7a,
-product restore and verify are unavailable. [PR #11](https://github.com/wjyi0615/finrecover/pull/11)
-is a separate producer verification prerequisite. Check its merge state before reuse.
+backup, recovery experiments and local history. [PR #11](https://github.com/wjyi0615/finrecover/pull/11)
+added receipt checks. Product restore and verify remain unavailable. The
+[optional capture check](docs/backup.md#optional-object-profile-check) covers
+A1 only. A2 observations and A3 issuance remain separate prerequisites.
 
 | Phase | Independently reviewable outcome |
 | --- | --- |

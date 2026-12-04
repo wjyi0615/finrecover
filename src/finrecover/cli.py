@@ -150,6 +150,7 @@ def execute_backup_command(
     state_dir: Path | None,
     timeout: float,
     as_json: bool,
+    check_profile: bool = False,
 ) -> None:
     import math
     import signal
@@ -173,7 +174,7 @@ def execute_backup_command(
             )
         state = controller_state(state_dir)
         if command == "backup":
-            result = backup_service(settings, service, state, timeout)
+            result = backup_service(settings, service, state, timeout, check_profile=check_profile)
         else:
             result = list_snapshots(settings, service, state, timeout)
         if as_json:
@@ -205,6 +206,13 @@ def execute_backup_command(
 @app.command()
 def backup(
     service: str,
+    check_profile: Annotated[
+        bool,
+        typer.Option(
+            "--check-profile",
+            help="Check PG15 integer tables. Blocks writes. No restore approval.",
+        ),
+    ] = False,
     config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
     state_dir: Annotated[
         Path | None, typer.Option(help="Private controller state directory.")
@@ -215,7 +223,7 @@ def backup(
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Back up a PostgreSQL service to an already initialized Restic repository."""
-    execute_backup_command("backup", service, config, state_dir, timeout, as_json)
+    execute_backup_command("backup", service, config, state_dir, timeout, as_json, check_profile)
 
 
 @app.command()
