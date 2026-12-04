@@ -100,3 +100,18 @@ jobs:
       - name: Remove disposable containers
         if: always()
         run: docker compose -p finrecover-test -f tests/integration/compose.yaml down --volumes --remove-orphans
+
+  reboot:
+    name: Disposable Linux power cycle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Install guest test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 fakeroot
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: docker build -t finrecover-integration:local -f tests/integration/Dockerfile .
+      - run: bash tests/integration/reboot.sh

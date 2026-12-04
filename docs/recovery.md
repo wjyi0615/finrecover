@@ -126,18 +126,50 @@ namespace and must see both the inserted value and a lost connection.
 | Controller killed | Supervisor observes child death and exits |
 | Deadline expires | Controller is stopped and the independent supervisor exits at its deadline |
 | Supervisor exits abruptly | Active controller and database lose their namespace without SQL cleanup |
+| Supervisor stopped | The same transaction can insert again after the deadline while the supervisor remains stopped |
+| Supervisor stopped with external termination | The external observer must lose its session before the original deadline |
 
 Each case must also refuse reuse of the interrupted epoch. A separate test
 process starts the same data directory normally, without repairing lock files
 or overriding authentication. PostgreSQL must explicitly reject the bootstrap
 peer on both databases. A timeout or unreachable server fails the check.
 
+The suspension cases stop only the namespace supervisor. The negative control
+requires an observed late insert inside an uncommitted transaction. The positive
+control uses a separate host timer to terminate the disposable container early.
+The five-second delay leaves room to observe disconnection before the original
+30-second test deadline. Neither number defines a supported lease or service RTO.
+
 This experiment uses a shared test UID and writable fixture volume. It proves
-neither authority separation nor an exact commit cutoff. A suspended supervisor
-can miss a deadline. The trial does not test a host reboot, continuous route
-protection, independent enrollment, transaction outcome or a sealed handoff.
+neither authority separation nor an exact commit cutoff. The host timer is a
+test action. Its own failure or suspension remains outside the experiment.
+Continuous route protection, transaction outcome and a sealed handoff remain open.
 Keep uncertain jobs quarantined. Before admission, qualify these properties on
 the dedicated host under [#21](https://github.com/wjyi0615/finrecover/issues/21).
+
+## Abrupt Linux guest reboot
+
+The x86_64 CI job boots a networkless QEMU guest twice on one synthetic ext4
+disk. The first boot starts a private cluster and observes a transaction with
+an assigned transaction ID before the host terminates the emulator. The second
+boot must have a new kernel boot ID and the original interrupted epoch. The
+old host fields must pass against the old boot and fail against the current
+one. Reuse must fail and ordinary PostgreSQL restart must explicitly deny
+both bootstrap connections. Missing evidence fails the job.
+
+To repeat, use a disposable Ubuntu x86_64 runner with Docker, Python, GNU tar,
+fakeroot, e2fsprogs and qemu-system-x86. Run from the repository root.
+
+```sh
+docker build -t finrecover-integration:local -f tests/integration/Dockerfile .
+bash tests/integration/reboot.sh
+```
+
+The test uses software emulation, a fresh temporary disk and synthetic host
+fields. It does not reboot the runner or mount host devices. The disposable
+runner owns the temporary image and serial logs. This covers one abrupt guest
+restart after the marker was persisted. It cannot prove physical storage
+durability, site boot policy, full enrollment or isolation through verification.
 
 ## Phase 3.1 decision for Issue #7
 
