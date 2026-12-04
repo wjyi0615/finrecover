@@ -11,30 +11,10 @@ from typing import BinaryIO
 from finrecover.artifact import MAX_ARCHIVE_BYTES, _verified_archive, strict_json
 from finrecover.backup import private_directory, tool_environment
 from finrecover.config import Config
+from finrecover.observations import MAX_RECEIPT_BYTES, valid_source
 from finrecover.process import OperationError, run_tool
 
 NAMESPACE = "finrecover-backup-receipt-v1"
-
-
-def _source_matches(source: object, enrolled: dict) -> bool:
-    if not isinstance(source, dict) or source.keys() != {
-        "system_id",
-        "database_oid",
-        "database_name",
-    }:
-        return False
-    system, oid, name = source["system_id"], source["database_oid"], source["database_name"]
-    return (
-        isinstance(system, str)
-        and bool(re.fullmatch("[1-9][0-9]{0,19}", system))
-        and int(system) < 2**64
-        and type(oid) is int
-        and 0 < oid < 2**32
-        and isinstance(name, str)
-        and bool(re.fullmatch("[A-Za-z0-9_.-]{1,63}", name))
-        and source == enrolled
-        and type(enrolled["database_oid"]) is int
-    )
 
 
 def _verify_receipt(
@@ -51,7 +31,7 @@ def _verify_receipt(
     # Policy bytes come from an independent authority, never from the archive.
     if not (
         isinstance(receipt, bytes)
-        and 0 < len(receipt) <= 65536
+        and 0 < len(receipt) <= MAX_RECEIPT_BYTES
         and isinstance(signature, bytes)
         and 0 < len(signature) <= 16384
         and isinstance(allowed_signers, bytes)
@@ -80,7 +60,9 @@ def _verify_receipt(
         and isinstance(profile, str)
         and re.fullmatch("[a-z][a-z0-9_-]{0,62}", profile)
         and obj["profile"] == profile
-        and _source_matches(obj["source"], source)
+        and valid_source(obj["source"])
+        and valid_source(source)
+        and obj["source"] == source
         and isinstance(obj["expected"], dict)
         and obj["expected"]
     ):

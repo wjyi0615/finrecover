@@ -576,7 +576,7 @@ def test_profile_capture(setup):
     assert "object_profile" not in manifest and "recovery_authorized" not in manifest
     (root / "database.dump").write_bytes(stored)
     with (root / "lock").open("wb") as lock:
-        with capture_catalog(env, root, 10, lock.fileno()) as (snapshot, tables):
+        with capture_catalog(env, root, 10, lock.fileno()) as (snapshot, tables, _):
             assert set(tables) == {"items", "movements"}
             inspect_archive(tables, render_env, root, 10, lock.fileno())
             blocked = subprocess.run(
@@ -649,7 +649,7 @@ def test_profile_capture(setup):
             with pytest.raises(OperationError, match="object profile"):
                 inspect_archive(tables, render_env, root, 10, lock.fileno())
             sql(remove)
-        with capture_catalog(env, root, 10, lock.fileno()) as (_, clean):
+        with capture_catalog(env, root, 10, lock.fileno()) as (_, clean, _):
             assert clean == tables
     sql("ALTER TABLE items ALTER COLUMN opening_units SET DEFAULT 99")
     rejected = execute(checked, env, root, expected=1)
@@ -659,3 +659,142 @@ def test_profile_capture(setup):
     assert len(json.loads(execute(["restic", "--json", "snapshots"], env, root))) == 1
     ordinary = safe_result(execute(command(setup), env, root), env)["result"]
     assert "object_profile" not in ordinary
+
+
+def test_unsigned_snapshot_observations(setup):
+    import selectors
+
+    from finrecover.observations import observe_tables
+    from finrecover.process import OperationError
+
+    root, env, _, _ = setup
+    database = "capture_" + uuid4().hex
+    execute(["createdb", "-T", "template0", "-E", "UTF8", database], env, root)
+    env["PGDATABASE"] = database
+    env["DATABASE_URL"] = urlsplit(env["DATABASE_URL"])._replace(path="/" + database).geturl()
+    psql = ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"]
+
+    def sql(statement):
+        return execute([*psql, "-c", statement], env, root)
+
+    sql(
+        "CREATE TABLE items(units integer, id integer PRIMARY KEY);"
+        "CREATE TABLE empty(id integer PRIMARY KEY);"
+        "INSERT INTO items VALUES(NULL, 2),(-2,-1),(0,1)"
+    )
+    source = json.loads(
+        sql(
+            "SELECT json_build_object('system_id', system_identifier::text, "
+            "'database_oid', oid::bigint, 'database_name', datname) "
+            "FROM pg_control_system(), pg_database WHERE datname=current_database()"
+        )
+    )
+    assert source["database_name"] == database
+    rows = bytes.fromhex("01 fffffffe 01 ffffffff 01 00000000 01 00000001 00 01 00000002")
+    expected = {
+        "public.items": {
+            "columns": [
+                {"name": "units", "type": "int4", "nullable": True},
+                {"name": "id", "type": "int4", "nullable": False},
+            ],
+            "primary_key": {"name": "items_pkey", "column": "id"},
+            "row_count": 3,
+            "sha256": hashlib.sha256(rows).hexdigest(),
+        },
+        "public.empty": {
+            "columns": [{"name": "id", "type": "int4", "nullable": False}],
+            "primary_key": {"name": "empty_pkey", "column": "id"},
+            "row_count": 0,
+            "sha256": hashlib.sha256(b"").hexdigest(),
+        },
+    }
+    checked = [*command(setup, timeout="90"), "--capture-evidence"]
+    raw = execute(checked, env, root, timeout=120)
+    result = safe_result(raw, env)["result"]
+    assert result["evidence"] == "unsigned" and result["recovery_authorized"] is False
+    assert database.encode() not in raw and b"items_pkey" not in raw
+    directory = root / "state" / "example-postgres"
+    path = directory / (result["run_id"] + ".observations.json")
+    assert path.stat().st_mode & 0o777 == 0o600
+    evidence = json.loads(path.read_bytes())
+    assert evidence == {
+        **{k: result[k] for k in ("service", "snapshot_id", "run_id", "archive_sha256")},
+        "profile": "postgres15-int4-v1",
+        "source": source,
+        "expected": expected,
+    }
+    stored = execute(["restic", "dump", result["snapshot_id"], "/database.dump"], env, root)
+    assert hashlib.sha256(stored).hexdigest() == evidence["archive_sha256"]
+    manifest = execute(["restic", "dump", result["snapshot_id"], "/manifest.json"], env, root)
+    assert database.encode() not in manifest and b"expected" not in manifest
+    assert database.encode() not in (root / "state/history.sqlite3").read_bytes()
+
+    # Independently exercise snapshot import without A1's writer lock. A fresh
+    # read here would see the committed update and disagree with the dump.
+    tables = {"items": ("items_pkey", "id", {"units": False, "id": True})}
+    with (
+        subprocess.Popen(
+            psql,
+            env=env,
+            cwd=root,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        ) as exporter,
+        path.open("rb") as lock,
+    ):
+        try:
+            exporter.stdin.write(
+                b"BEGIN ISOLATION LEVEL REPEATABLE READ; "
+                b"LOCK TABLE empty IN SHARE UPDATE EXCLUSIVE MODE; "
+                b"SELECT pg_export_snapshot();\n"
+            )
+            exporter.stdin.flush()
+            with selectors.DefaultSelector() as ready:
+                ready.register(exporter.stdout, selectors.EVENT_READ)
+                assert ready.select(10)
+            snapshot = exporter.stdout.readline().decode().strip()
+            # Model the conflicting lock used by routine table maintenance.
+            # Production capture must fail immediately and publish nothing.
+            denied = execute(checked, env, root, expected=1, timeout=15)
+            assert not safe_result(denied, env)["ok"]
+            assert list(directory.glob("*.observations.json")) == [path]
+            assert len(json.loads(execute(["restic", "--json", "snapshots"], env, root))) == 1
+            sql("UPDATE items SET units=999 WHERE id=-1")
+            captured = observe_tables(snapshot, tables, env, root, 10, lock.fileno())
+            assert captured["public.items"] == expected["public.items"]
+            execute(["pg_dump", "-Fc", "--snapshot", snapshot, "-f", "held.dump"], env, root)
+            rendered = execute(["pg_restore", "--file=-", "held.dump"], env, root)
+            assert b"-2\t-1\n" in rendered and b"999\t-1\n" not in rendered
+            assert sql("SELECT units FROM items WHERE id=-1") == b"999\n"
+            # Wait for server acknowledgement before testing expiration.
+            output, _ = exporter.communicate(b"ROLLBACK; SELECT 1;\n", timeout=10)
+            assert exporter.returncode == 0 and output == b"1\n"
+        finally:
+            if exporter.poll() is None:
+                exporter.kill()
+
+    # An expired snapshot must never fall back to a current read.
+    with path.open("rb") as lock, pytest.raises(OperationError):
+        observe_tables(snapshot, tables, env, root, 10, lock.fileno())
+
+    # COPY stdout exceeds the ordinary 4 MiB diagnostic cap.
+    sql("INSERT INTO empty SELECT n FROM generate_series(1,700000) n")
+    # Finish bulk-load maintenance before testing the uncontended path.
+    # VACUUM conflicts with the profile's deliberate SHARE NOWAIT lock.
+    sql("VACUUM (ANALYZE) public.empty")
+    second = safe_result(execute(checked, env, root, timeout=120), env)["result"]
+    large = json.loads((directory / (second["run_id"] + ".observations.json")).read_bytes())
+    digest = hashlib.sha256()
+    for n in range(1, 700001):
+        digest.update(b"\x01" + n.to_bytes(4, "big"))
+    assert large["expected"]["public.empty"]["row_count"] == 700000
+    assert large["expected"]["public.empty"]["sha256"] == digest.hexdigest()
+    assert large["expected"]["public.items"]["sha256"] != expected["public.items"]["sha256"]
+    assert json.loads(path.read_bytes()) == evidence
+
+    sql("ALTER TABLE items ADD COLUMN unsupported text")
+    failure = execute(checked, env, root, expected=1)
+    assert not safe_result(failure, env)["ok"]
+    assert len(list(directory.glob("*.observations.json"))) == 2
+    assert not (directory / "work").exists()

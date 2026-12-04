@@ -151,6 +151,7 @@ def execute_backup_command(
     timeout: float,
     as_json: bool,
     check_profile: bool = False,
+    capture_evidence: bool = False,
 ) -> None:
     import math
     import signal
@@ -174,7 +175,14 @@ def execute_backup_command(
             )
         state = controller_state(state_dir)
         if command == "backup":
-            result = backup_service(settings, service, state, timeout, check_profile=check_profile)
+            result = backup_service(
+                settings,
+                service,
+                state,
+                timeout,
+                check_profile=check_profile,
+                capture_evidence=capture_evidence,
+            )
         else:
             result = list_snapshots(settings, service, state, timeout)
         if as_json:
@@ -206,6 +214,13 @@ def execute_backup_command(
 @app.command()
 def backup(
     service: str,
+    capture_evidence: Annotated[
+        bool,
+        typer.Option(
+            "--capture-evidence",
+            help="Include profile checks and save private unsigned observations. Blocks writes.",
+        ),
+    ] = False,
     check_profile: Annotated[
         bool,
         typer.Option(
@@ -223,7 +238,9 @@ def backup(
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Back up a PostgreSQL service to an already initialized Restic repository."""
-    execute_backup_command("backup", service, config, state_dir, timeout, as_json, check_profile)
+    execute_backup_command(
+        "backup", service, config, state_dir, timeout, as_json, check_profile, capture_evidence
+    )
 
 
 @app.command()

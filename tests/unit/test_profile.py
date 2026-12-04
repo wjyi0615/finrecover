@@ -25,7 +25,7 @@ SNAP = "00000003-00000001-1"
 )
 def test_ambiguous_catalog(payload):
     with pytest.raises(OperationError):
-        catalog(json.dumps(payload))
+        catalog(json.dumps([*payload, None]))
 
 
 def rendering():
@@ -49,7 +49,7 @@ ALTER TABLE ONLY public.items
 
 
 def check(raw):
-    _, tables = catalog(json.dumps([SNAP, [TABLE]]))
+    _, tables, _ = catalog(json.dumps([SNAP, [TABLE], None]))
     parser = ArchiveCheck(tables)
     for offset in range(0, len(raw), 7):
         parser.feed(raw[offset : offset + 7])

@@ -9,6 +9,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from finrecover.observations import IDENTIFIER, SNAPSHOT, observe_tables, parse_row, valid_source
 from finrecover.process import OperationError, ToolTimeout, run_tool
 
 ERROR = "Cannot establish the PostgreSQL 15 recovery object profile."
@@ -21,7 +22,7 @@ def require(condition):
 
 
 def identifier(value):
-    require(isinstance(value, str) and re.fullmatch("[a-z][a-z0-9_]{0,62}", value))
+    require(isinstance(value, str) and IDENTIFIER.fullmatch(value))
     return value
 
 
@@ -29,8 +30,8 @@ def catalog(raw):
     try:
         payload = json.loads(raw)
         require(isinstance(payload, list))
-        snapshot, rows = payload
-        require(isinstance(snapshot, str) and re.fullmatch("[0-9A-F]+-[0-9A-F]+-[0-9]+", snapshot))
+        snapshot, rows, source = payload
+        require(isinstance(snapshot, str) and SNAPSHOT.fullmatch(snapshot))
         require(isinstance(rows, list) and rows)
         tables = {}
         for row in rows:
@@ -45,7 +46,7 @@ def catalog(raw):
                 fields[column] = required
             require(fields.get(identifier(key)))
             tables[name] = (identifier(constraint), key, fields)
-        return snapshot, tables
+        return snapshot, tables, source
     except (ValueError, TypeError, RecursionError):
         raise OperationError(ERROR) from None
 
@@ -66,11 +67,22 @@ def _read_catalog(process, timeout):
 
 
 @contextmanager
-def capture_catalog(env, work, timeout, lock_fd):
+def capture_catalog(env, work, timeout, lock_fd, *, capture_identity=False):
     # The second input keeps the transaction alive until the dump has exited.
     script = Path(__file__).with_name("profile.sql")
     with subprocess.Popen(
-        ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-f", str(script), "-f", "-"],
+        [
+            "psql",
+            "-XqAtw",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-v",
+            f"capture_identity={int(capture_identity)}",
+            "-f",
+            str(script),
+            "-f",
+            "-",
+        ],
         cwd=work,
         env={
             **env,
@@ -151,16 +163,10 @@ class ArchiveCheck:
             if line == r"\.":
                 self.copy = None
                 return
-            values = line.split("\t")
-            require(len(values) == len(self.copy))
-            for value, required in zip(values, self.copy, strict=True):
-                if value == r"\N":
-                    require(not required)
-                else:
-                    require(
-                        re.fullmatch(r"-?(0|[1-9][0-9]{0,9})", value)
-                        and -(2**31) <= int(value) < 2**31
-                    )
+            try:
+                parse_row(line, self.copy)
+            except OperationError:
+                raise OperationError(ERROR) from None
             return
         require("\r" not in line and "\0" not in line)
         if not line or line.startswith("--"):
@@ -190,7 +196,7 @@ def _local_env(env):
     return {key: env[key] for key in ("PATH", "LANG", "LC_ALL", "HOME", "TMPDIR")}
 
 
-def checked_dump(command, env, work, timeout, lock_fd):
+def checked_dump(command, env, work, timeout, lock_fd, *, capture_evidence=False):
     for tool in ("psql", "pg_dump", "pg_restore"):
         version = run_tool(
             [tool, "--version"], _local_env(env), work, timeout, "profile tool version", lock_fd
@@ -199,9 +205,21 @@ def checked_dump(command, env, work, timeout, lock_fd):
             tool.encode() + rb" \(PostgreSQL\) 15\.(\d{1,4})(?: [^\r\n]+)?\n", version
         )
         require(match and int(match[1]) >= 20)
-    with capture_catalog(env, work, timeout, lock_fd) as (snapshot, tables):
+    observations = None
+    with capture_catalog(env, work, timeout, lock_fd, capture_identity=capture_evidence) as (
+        snapshot,
+        tables,
+        source,
+    ):
+        if capture_evidence:
+            require(valid_source(source) and source["database_name"] == env["PGDATABASE"])
+            observations = {
+                "source": source,
+                "expected": observe_tables(snapshot, tables, env, work, timeout, lock_fd),
+            }
         run_tool([*command, "--snapshot", snapshot], env, work, timeout, "pg_dump", lock_fd)
     inspect_archive(tables, env, work, timeout, lock_fd)
+    return observations
 
 
 def inspect_archive(tables, env, work, timeout, lock_fd):
