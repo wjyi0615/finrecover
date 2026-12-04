@@ -28,7 +28,9 @@ added receipt checks. Product restore and verify remain unavailable. The
 [optional profile check](docs/backup.md#optional-object-profile-check) and
 [unsigned observations](docs/backup.md#capture-unsigned-verification-evidence)
 cover A1 and A2. A3 adds [producer receipts](docs/backup.md#issue-a-signed-producer-receipt).
-Authenticated recovery allocation and isolation remain open in #7.
+[B1](https://github.com/wjyi0615/finrecover/issues/20) tests closed allocation.
+[Independent enrollment and resource fencing](https://github.com/wjyi0615/finrecover/issues/21)
+remain prerequisites under #7. Phase 5.2 stays blocked.
 
 | Phase | Independently reviewable outcome |
 | --- | --- |

@@ -81,6 +81,10 @@ Kubernetes, other engines, server management, dashboards and AI from Phase 5.
 
 ### 5.1-B — One recovery environment
 
+The [closed allocation trial](recovery.md#closed-allocation-trial) covers only
+part of B1. Independent enrollment and B2 enforcement remain release blockers
+under [#21](https://github.com/wjyi0615/finrecover/issues/21) and #7.
+
 B1 may proceed independently of A. Support one dedicated, administrator-controlled
 Linux recovery host with a fresh disposable PostgreSQL 15 cluster per run.
 Use a protected local Unix socket, separate OS identities, no production route,
