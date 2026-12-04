@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from finrecover.config import Config, ConfigError, Service
 from finrecover.history import History, HistoryError, open_history
+from finrecover.observations import MAX_RECEIPT_BYTES, PROFILE
 from finrecover.process import OperationError, ToolTimeout, run_tool
 from finrecover.profile import checked_dump
 
@@ -190,14 +191,18 @@ def _dump(
     work: Path,
     timeout: float,
     lock_fd: int,
-    check_profile: bool = False,
-) -> dict:
+    check_profile: bool,
+    capture_evidence: bool,
+) -> tuple[dict, dict | None]:
     started = utc_now()
     archive = work / "database.dump"
     archive.touch(mode=0o600)
     command = ["pg_dump", "--format=custom", "--no-password", "--file=database.dump"]
-    if check_profile:
-        checked_dump(command, pg_env, work, timeout, lock_fd)
+    observations = None
+    if check_profile or capture_evidence:
+        observations = checked_dump(
+            command, pg_env, work, timeout, lock_fd, capture_evidence=capture_evidence
+        )
     else:
         run_tool(command, pg_env, work, timeout, "pg_dump", lock_fd)
     with archive.open("rb") as stream:
@@ -218,7 +223,38 @@ def _dump(
     }
     with open(work / "manifest.json", "x", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
         json.dump(manifest, stream)
-    return manifest
+    return manifest, observations
+
+
+def _evidence_bytes(manifest, observations, snapshot):
+    record = {
+        "service": manifest["service"],
+        "run_id": manifest["run_id"],
+        "archive_sha256": manifest["archive_sha256"],
+        "snapshot_id": snapshot,
+        "profile": PROFILE,
+        "source": observations["source"],
+        "expected": observations["expected"],
+    }
+    data = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+    if len(data) > MAX_RECEIPT_BYTES:
+        raise OperationError("Unsigned observations exceed the 64 KiB receipt limit.")
+    return data
+
+
+def _publish_evidence(work, run_id, data):
+    # Publish a complete private file without replacing any existing entry.
+    staged = work / "unsigned.observations.json"
+    with open(staged, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.link(staged, work.parent / f"{run_id}.observations.json")
+    directory = os.open(work.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def _upload(
@@ -365,7 +401,13 @@ def _reconcile(jobs: History, service: str, directory: Path, fd: int) -> None:
 
 
 def backup_service(
-    config: Config, service: Service, state: Path, timeout: float, *, check_profile: bool = False
+    config: Config,
+    service: Service,
+    state: Path,
+    timeout: float,
+    *,
+    check_profile: bool = False,
+    capture_evidence: bool = False,
 ) -> dict:
     state = state.absolute()
     with open_history(state) as jobs, service_lock(state, service.name) as (directory, lock_fd):
@@ -383,9 +425,21 @@ def backup_service(
                 jobs.start(service.name, job_id=run_id)
                 timer = time.monotonic()
                 try:
-                    manifest = _dump(
-                        service.name, run_id, pg_env, work, timeout, lock_fd, check_profile
+                    manifest, observations = _dump(
+                        service.name,
+                        run_id,
+                        pg_env,
+                        work,
+                        timeout,
+                        lock_fd,
+                        check_profile,
+                        capture_evidence,
                     )
+                    if capture_evidence:
+                        if not observations:
+                            raise OperationError("Missing PostgreSQL observations.")
+                        # Check the exact size before upload. Full snapshot IDs have fixed width.
+                        _evidence_bytes(manifest, observations, "0" * 64)
                     # Change only the stage byte. A torn/truncated record cannot
                     # be mistaken for a shorter pre-upload record.
                     _write_record(lock_fd, b"U")
@@ -423,10 +477,21 @@ def backup_service(
                     archive_bytes=manifest["archive_bytes"],
                     archive_sha256=manifest["archive_sha256"],
                 )
-                if check_profile:
-                    result["object_profile"] = "postgres15-int4-v1"
+                if check_profile or capture_evidence:
+                    result["object_profile"] = PROFILE
                     result["recovery_authorized"] = False
                 confirmed = True
+                if capture_evidence:
+                    try:
+                        _publish_evidence(
+                            work, run_id, _evidence_bytes(manifest, observations, identifier)
+                        )
+                    except (OSError, KeyboardInterrupt):
+                        raise OperationError(
+                            f"Backup {run_id} succeeded. Unsigned evidence publication "
+                            "is unconfirmed. Inspect private state before retrying."
+                        ) from None
+                    result["evidence"] = "unsigned"
                 return result
         except (OSError, KeyboardInterrupt):
             if confirmed:

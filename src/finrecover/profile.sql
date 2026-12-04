@@ -50,7 +50,15 @@ WITH tables AS (
 )
 SELECT json_build_array(pg_export_snapshot(), json_agg(json_build_array(
  relname, conname, pk, (SELECT json_agg(json_build_array(attname,attnotnull) ORDER BY attnum)
-                        FROM cols WHERE attrelid=t.oid)) ORDER BY t.oid))
+                        FROM cols WHERE attrelid=t.oid)) ORDER BY t.oid),
+\if :capture_identity
+ (SELECT json_build_object('system_id', system_identifier::text,
+                           'database_oid', d.oid::bigint, 'database_name', d.datname)
+  FROM pg_control_system(), pg_database d WHERE d.datname=current_database())
+\else
+ NULL
+\endif
+)
 FROM tables t
 HAVING count(*) > 0
  AND current_setting('server_version_num')::int BETWEEN 150020 AND 159999

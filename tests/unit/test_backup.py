@@ -506,3 +506,55 @@ def test_stream_rejection_during_child_exit(tmp_path, monkeypatch, persistent):
     with pytest.raises(PermissionError if persistent else OperationError):
         run_tool([sys.executable, "-c", script], {}, tmp_path, 2, "test", stdout_chunk=reject)
     assert len(calls) == 2 and calls[0] == calls[1]
+
+
+@pytest.mark.parametrize("failure", ["missing", "oversize", "upload", "publication"])
+def test_evidence_failure_boundaries(settings, tmp_path, monkeypatch, failure):
+    state = tmp_path / "state"
+    service = settings.services[0]
+    uploads = []
+
+    def capture(command, env, work, *args, **kwargs):
+        (work / "database.dump").write_bytes(b"PGDMPsynthetic")
+        if failure == "missing":
+            return None
+        return {"source": {}, "expected": {"items": "x" * (65536 if failure == "oversize" else 1)}}
+
+    def upload(name, run, *args):
+        uploads.append(run)
+        if failure == "upload":
+            raise OperationError("unconfirmed upload")
+        return "a" * 64
+
+    def deny(*args):
+        raise OSError("private-canary")
+
+    monkeypatch.setattr("finrecover.backup.checked_dump", capture)
+    monkeypatch.setattr("finrecover.backup._upload", upload)
+    monkeypatch.setattr("finrecover.backup.os.link", deny)
+    with pytest.raises(OperationError) as error:
+        backup_service(settings, service, state, 5, capture_evidence=True)
+    assert "private-canary" not in str(error.value)
+    assert bool(uploads) == (failure in {"upload", "publication"})
+    assert not list((state / service.name).glob("*.observations.json"))
+    assert not (state / service.name / "work").exists()
+    with closing(sqlite3.connect(state / "history.sqlite3")) as db:
+        status, snapshot = db.execute("SELECT status,snapshot_id FROM jobs").fetchone()
+    if failure == "publication":
+        assert "succeeded" in str(error.value)
+        assert (status, snapshot) == ("succeeded", "a" * 64)
+    else:
+        assert (status, snapshot) == ("failed", None)
+
+
+def test_evidence_never_replaces_existing_link(tmp_path):
+    from finrecover.backup import _publish_evidence
+
+    work = tmp_path / "work"
+    work.mkdir()
+    original = tmp_path / "original"
+    original.write_bytes(b"unchanged")
+    (tmp_path / "run.observations.json").symlink_to(original)
+    with pytest.raises(FileExistsError):
+        _publish_evidence(work, "run", b"new")
+    assert original.read_bytes() == b"unchanged"
