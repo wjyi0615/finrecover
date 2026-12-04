@@ -802,7 +802,7 @@ def test_unsigned_snapshot_observations(setup):
 
 def test_live_producer_receipt(setup, monkeypatch):
     from finrecover.config import parse_config
-    from finrecover.issuance import enrolled_archive
+    from finrecover.issuance import enrolled_archive, staged_archive
     from finrecover.process import OperationError
     from finrecover.provenance import NAMESPACE
 
@@ -892,6 +892,39 @@ def test_live_producer_receipt(setup, monkeypatch):
         assert hashlib.file_digest(archive, "sha256").hexdigest() == receipt["archive_sha256"]
         assert expected == receipt["expected"]
 
+    snapshot = result["snapshot_id"]
+    stored = execute(["restic", "dump", snapshot, "/database.dump"], env, root)
+    transfer = root / "transfer.dump"
+    transfer.touch(mode=0o600)
+    transfer.write_bytes(stored)
+
+    def stage(stream, selected=snapshot):
+        return staged_archive(service, selected, root / "reader", bundle, independent, stream)
+
+    with transfer.open("rb") as stream, stage(stream) as (archive, evidence):
+        transfer.write_bytes(b"changed")
+        assert evidence == receipt
+        assert os.fstat(archive.fileno()).st_nlink == 0
+        assert fcntl.fcntl(archive, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY
+        assert archive.read() == stored
+    with transfer.open("rb") as stream, pytest.raises(OperationError), stage(stream):
+        pytest.fail("changed transfer accepted")
+    transfer.write_bytes(stored)
+    with transfer.open("rb") as stream, pytest.raises(OperationError), stage(stream, "0" * 64):
+        pytest.fail("wrong snapshot accepted")
+
+    if os.environ.get("FINRECOVER_TEST_HANDOFF") == "1":
+        # Disposable CI fixture only. Production trust must arrive independently.
+        for name, data in {
+            "archive": stored,
+            "snapshot": snapshot.encode(),
+            "bundle": bundle,
+            "public-policy": independent.read_bytes(),
+        }.items():
+            destination = Path("/handoff") / name
+            destination.touch(mode=0o600, exist_ok=False)
+            destination.write_bytes(data)
+
     def reject(data):
         with pytest.raises(OperationError), verify(data):
             pytest.fail("unapproved evidence accepted")
@@ -904,6 +937,8 @@ def test_live_producer_receipt(setup, monkeypatch):
     reject(json.dumps({**pair, "signature": "invalid"}).encode())
     independent.write_text(json.dumps({**policy, "revoked_keys": [public]}))
     reject(bundle)
+    with transfer.open("rb") as stream, pytest.raises(OperationError), stage(stream):
+        pytest.fail("revoked producer accepted offline")
     independent.write_text(json.dumps({**policy, "expires_at": now - 1}))
     reject(bundle)
     independent.write_text(json.dumps(policy))
