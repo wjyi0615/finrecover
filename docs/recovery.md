@@ -55,6 +55,7 @@ The final command removes only this test project's containers and volumes.
 ```sh
 docker compose -p finrecover-trial -f tests/integration/compose.yaml up --build --abort-on-container-exit --exit-code-from tests
 docker compose -p finrecover-trial -f tests/integration/compose.yaml run --rm --no-deps closed
+bash tests/integration/fence.sh finrecover-trial
 docker compose -p finrecover-trial -f tests/integration/compose.yaml down --volumes --remove-orphans
 ```
 
@@ -69,6 +70,44 @@ age or PID alone. Only the trusted authority may establish that all access has
 ended and retire its disposable resources. No automatic adoption or cleanup
 of a target is implemented. See [ADR 0007](decisions/0007-closed-allocation.md)
 and [the remaining gate](https://github.com/wjyi0615/finrecover/issues/21).
+
+## Session eviction trial
+
+Run the commands above on a disposable Linux Docker host with GNU timeout.
+Use a fresh project for each run. Always run the final cleanup command, even
+after a failed assertion. The script uses a separate synthetic volume and
+never reads backup data. It deliberately interrupts private test processes.
+
+The proposed host authority must own the lifetime of the entire disposable
+PostgreSQL instance. The controller must have no power to extend its deadline,
+move a worker outside containment or reuse the epoch. The trial tests just one
+mechanism. When the init process in a private [Linux PID namespace](https://man7.org/linux/man-pages/man7/pid_namespaces.7.html)
+exits, the kernel terminates the remaining processes there. This sacrifices the
+whole allocation on uncertainty. Product recovery remains disabled.
+
+The controller starts PostgreSQL inside that namespace. A second container
+uses the same synthetic bootstrap UID and socket to insert a row in an open
+transaction. The controller checks for a real transaction ID and a sleeping
+backend before triggering each fault. The observer survives outside the
+namespace and must see both the inserted value and a lost connection.
+
+| Fault | Required observation |
+| --- | --- |
+| Controller killed | Supervisor observes child death and exits |
+| Deadline expires | Controller is stopped and the independent supervisor exits at its deadline |
+| Supervisor exits abruptly | Active controller and database lose their namespace without SQL cleanup |
+
+Each case must also refuse reuse of the interrupted epoch. A separate test
+process starts the same data directory normally, without repairing lock files
+or overriding authentication. PostgreSQL must explicitly reject the bootstrap
+peer on both databases. A timeout or unreachable server fails the check.
+
+This experiment uses a shared test UID and writable fixture volume. It proves
+neither authority separation nor an exact commit cutoff. A suspended supervisor
+can miss a deadline. The trial does not test a host reboot, continuous route
+protection, independent enrollment, transaction outcome or a sealed handoff.
+Keep uncertain jobs quarantined. Before admission, qualify these properties on
+the dedicated host under [#21](https://github.com/wjyi0615/finrecover/issues/21).
 
 ## Phase 3.1 decision for Issue #7
 

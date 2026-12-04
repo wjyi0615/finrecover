@@ -45,5 +45,19 @@ services:
       FINRECOVER_RESTORE_PROBE: "1"
     command: ["/app/.venv/bin/pytest", "-q", "-p", "no:cacheprovider", "-m", "integration", "tests/design/test_allocation.py::test_offline_linux_handoff"]
 
+  fence:
+    profiles: ["qualification"]
+    image: finrecover-integration:local
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:mode=1777,size=128m
+    volumes:
+      - trial:/trial
+    entrypoint: ["/app/.venv/bin/python", "/app/tests/design/fence_namespace.py"]
+
 volumes:
   handoff: {}
+  trial: {}

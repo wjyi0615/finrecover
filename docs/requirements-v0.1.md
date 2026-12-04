@@ -108,6 +108,10 @@ quarantine uncertain commits. A watchdog or client lock alone cannot ensure
 this. If the one supported host cannot enforce it, keep writes disabled.
 Only the environment authority may retire its own disposable resources.
 
+The [session eviction trial](recovery.md#session-eviction-trial) exercises
+namespace termination and ordinary PostgreSQL restart on synthetic data.
+Dedicated host qualification remains open.
+
 ### 5.2 — Restore
 
 Require A and B. Before exposing writes implement the minimum durable restore
