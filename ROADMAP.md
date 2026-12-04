@@ -27,7 +27,8 @@ backup, recovery experiments and local history. [PR #11](https://github.com/wjyi
 added receipt checks. Product restore and verify remain unavailable. The
 [optional profile check](docs/backup.md#optional-object-profile-check) and
 [unsigned observations](docs/backup.md#capture-unsigned-verification-evidence)
-cover A1 and A2. Trusted issuance remains separate work in A3.
+cover A1 and A2. A3 adds [producer receipts](docs/backup.md#issue-a-signed-producer-receipt).
+Authenticated recovery allocation and isolation remain open in #7.
 
 | Phase | Independently reviewable outcome |
 | --- | --- |

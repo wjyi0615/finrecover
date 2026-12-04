@@ -94,3 +94,34 @@ The file is mutable and unsigned. A3 must independently protect the capture
 and signing handoff, validate exact coverage and bind trusted evidence to
 confirmed bytes. Blindly signing a local file would defeat that boundary.
 Continue to require ADR 0004 and #7 before any product restore writes.
+
+## A3 producer issuance
+
+Limit Alpha to one trusted capture account and one manually pinned Ed25519
+key per service. Run OpenSSH on the producer with a minimal environment.
+The verifier receives a separately authenticated public policy. The restore
+worker must never receive private material. This avoids a signing daemon and
+a mutable file handoff. Anyone controlling the producer account can sign,
+so deployments that cannot dedicate and protect that account are unsupported.
+
+Only the current invocation's in-memory observations enter issuance. First
+confirm upload and history, then read the exact snapshot back and compare
+the run and archive digest. Render the verified descriptor and match every
+table, ordered column, primary key and row count to the expectations before
+signing. The ordered row digests come from A2. Archive order can differ from
+primary-key order. Independent data comparison still belongs to Phase 5.3.
+
+Use the existing detached namespace and service principal. Require explicit
+revocations and a policy window of at most 24 hours. This bounds acceptance
+of an unattended policy to one daily renewal cycle without an online service.
+The operator must protect the clock, prevent rollback and distribute changes
+sooner when necessary. Compare the policy before signing and after local
+signature verification. The independent reader checks again before releasing
+the verified archive. These checks cannot detect changes hidden between reads
+or authenticate a compromised policy distributor. Recheck current policy at
+future admission. Deny use when these assumptions cannot be established.
+
+Publish only a verified bundle under the run ID, without overwriting files.
+File publication and SQLite completion remain separate. A failed issuance
+leaves a backup-only outcome. A signature cannot authorize a target, exclude
+a clone, maintain an exclusive lease or establish successful recovery.

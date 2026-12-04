@@ -70,7 +70,8 @@ Kubernetes, other engines, server management, dashboards and AI from Phase 5.
    view as pg_dump. Stream rows in primary key order with explicit null markers
    and network-order integers in column order. Test concurrent changes, empty
    tables, nulls, negative values and bounded memory on a large fixture.
-3. A3. After full Restic confirmation, independently sign the exact service,
+3. A3 (#18). See [manual producer enrollment](backup.md#issue-a-signed-producer-receipt).
+   After full Restic confirmation, independently sign the exact service,
    run, snapshot, digest, source, profile and observations. Use a manually
    enrolled service signer and current protected revocations outside Restic.
    Keep private signing material outside the restore worker. Reuse the merged

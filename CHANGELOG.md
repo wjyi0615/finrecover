@@ -26,4 +26,7 @@
 - Phase 5.1-A2 adds `backup --capture-evidence` for private unsigned source,
   schema, row counts and per-table digests from the dump snapshot.
 
+- Phase 5.1-A3 adds optional live producer signing with independent policy,
+  repository readback and explicit backup-only outcomes on issuance failure.
+
 No release has been published.
