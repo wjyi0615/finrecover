@@ -31,10 +31,11 @@ pytestmark = [
 ]
 
 
-def wait_for_session(admin, condition):
+def wait_for_session(admin, condition, *, present=True):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        if sql(admin, f"SELECT EXISTS(SELECT FROM pg_stat_activity WHERE {condition})") == "t":
+        found = sql(admin, f"SELECT EXISTS(SELECT FROM pg_stat_activity WHERE {condition})")
+        if found == ("t" if present else "f"):
             return
         time.sleep(0.05)
     pytest.fail("Expected disposable server session state was not observed")
@@ -150,6 +151,69 @@ def fence_trial_database(target, loader):
     assert sql(target, "SELECT count(*) FROM pg_stat_activity WHERE datname='trial'") == "0"
     assert sql(target, "SELECT datallowconn FROM pg_database WHERE datname='trial'") == "f"
     sql(loader, "SELECT 1", error="not currently accepting connections")
+
+
+def restore_with_competitor(target, admin, loader, args, archive):
+    # Hold a catalog conflict just long enough to observe the real restore
+    # connection. This is a test synchronization point, never an admission API.
+    sql(target, "ALTER ROLE loader CONNECTION LIMIT 1")
+    with client(["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"], admin, subprocess.PIPE) as holder:
+        holder.stdin.write(b"BEGIN; CREATE TABLE public.sample(id integer);\n")
+        holder.stdin.flush()
+        wait_for_session(target, "datname='trial' AND state='idle in transaction'")
+        start = time.monotonic()
+        with client(args, loader, archive) as writer:
+            wait_for_session(
+                target,
+                "datname='trial' AND usename='loader' AND wait_event_type='Lock' "
+                "AND query LIKE '%CREATE TABLE public.sample%'",
+            )
+            sql(loader, "SELECT 1", error="too many connections for role")
+            sql(target, "ALTER ROLE loader NOLOGIN")
+            sql(target, "ALTER DATABASE trial ALLOW_CONNECTIONS false")
+            sql(admin, "SELECT 1", error="not currently accepting connections")
+            holder.stdin.write(b"ROLLBACK;\n")
+            holder.stdin.close()
+            assert holder.wait(timeout=5) == 0
+            assert writer.wait(timeout=30) == 0
+            elapsed = time.monotonic() - start
+    wait_for_session(target, "datname='trial'", present=False)
+    # Only bootstrap may prepare SELECT grants. The loader remains disabled.
+    sql(target, "ALTER DATABASE trial ALLOW_CONNECTIONS true")
+    sql(loader, "SELECT 1", error="not permitted to log in")
+    return elapsed
+
+
+def observe_with_admission_closed(target, admin, reader, query):
+    with subprocess.Popen(
+        ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"],
+        env=reader,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as session:
+        try:
+            session.stdin.write(b"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n")
+            session.stdin.flush()
+            wait_for_session(
+                target, "datname='trial' AND usename='verifier' AND state='idle in transaction'"
+            )
+            sql(target, "ALTER DATABASE trial ALLOW_CONNECTIONS false")
+            sql(target, "ALTER ROLE verifier NOLOGIN")
+            sql(admin, "SELECT 1", error="not currently accepting connections")
+            sql(reader, "SELECT 1", error="not permitted to log in")
+            assert (
+                sql(target, "SELECT usename FROM pg_stat_activity WHERE datname='trial'")
+                == "verifier"
+            )
+            output, _ = session.communicate((query + "; COMMIT;\n").encode(), timeout=10)
+            assert session.returncode == 0
+        finally:
+            if session.poll() is None:
+                session.kill()
+    wait_for_session(target, "datname='trial'", present=False)
+    assert sql(target, "SELECT datallowconn FROM pg_database WHERE datname='trial'") == "f"
+    return json.loads(output)
 
 
 @pytest.mark.parametrize("damage", ["none", "same_count", "schema"])
@@ -327,17 +391,20 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch, damage):
             archive.seek(0)
             assert os.lseek(archive.fileno(), 0, os.SEEK_CUR) == 0
             # The fixture is authorized by construction only inside this disposable experiment.
-            start = time.monotonic()
-            subprocess.run(
-                args,
-                stdin=archive,
-                env=loader,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=30,
-                check=True,
-            )
-            restore_seconds = time.monotonic() - start
+            if damage == "none":
+                restore_seconds = restore_with_competitor(target, admin, loader, args, archive)
+            else:
+                start = time.monotonic()
+                subprocess.run(
+                    args,
+                    stdin=archive,
+                    env=loader,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                    check=True,
+                )
+                restore_seconds = time.monotonic() - start
         assert archive.closed
         assert sql(admin, "SELECT to_regclass('public.after_export') IS NULL") == "t"
         assert sql(source, "SELECT to_regclass('public.after_export') IS NOT NULL") == "t"
@@ -352,7 +419,8 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch, damage):
             == "PRIMARY KEY (id)"
         )
         print(
-            f"Fixture DB restore {restore_seconds:.4f}s; elapsed through independent reads "
+            f"Fixture pg_restore including any lock wait {restore_seconds:.4f}s, "
+            "elapsed through initial reads "
             f"{time.monotonic() - operation_start:.4f}s; archive {manifest['archive_bytes']} bytes"
         )
 
@@ -362,7 +430,7 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch, damage):
             sql(loader, "ALTER TABLE public.sample ADD COLUMN extra integer")
         sql(
             target,
-            "CREATE ROLE verifier LOGIN; ALTER ROLE loader NOLOGIN; "
+            "CREATE ROLE verifier LOGIN CONNECTION LIMIT 1; ALTER ROLE loader NOLOGIN; "
             "GRANT CONNECT ON DATABASE trial TO verifier",
         )
         sql(admin, "GRANT SELECT ON public.a_first, public.sample TO verifier")
@@ -371,17 +439,16 @@ def test_verified_fixture_and_authorization_boundary(monkeypatch, damage):
         reader = {**admin, "PGUSER": "verifier"}
         sql(reader, "INSERT INTO public.sample VALUES(9)", error="permission denied")
         started = time.monotonic()
-        actual = json.loads(
-            sql(
-                reader,
-                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; "
-                "SET LOCAL search_path=pg_catalog; SELECT json_build_object('target', ("
-                + target_identity
-                + "), 'role', current_user, 'observed', ("
-                + EVIDENCE
-                + ")); COMMIT",
-            )
+        actual = observe_with_admission_closed(
+            target,
+            admin,
+            reader,
+            f"""SET LOCAL search_path=pg_catalog;
+            SELECT json_build_object('target', ({target_identity}),
+                'role', current_user, 'read_only', current_setting('transaction_read_only'),
+                'observed', ({EVIDENCE}))""",
         )
+        assert actual["read_only"] == "on"
         assert actual["target"] == enrollment["target"] and actual["role"] == enrollment["reader"]
         assert (
             enrollment["run"] == receipt["run_id"]

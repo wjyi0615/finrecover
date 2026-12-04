@@ -431,6 +431,29 @@ postmaster start time, the same database OID with connections disabled, and
 rejection of the old login. This covers crash recovery after the fence committed.
 A host or watchdog failure before fencing completes remains an open condition.
 
+## Closed handoff in the signed fixture
+
+The clean disposable trial deliberately blocks the real single-transaction
+`pg_restore` on a catalog conflict. A second connection as the loader must
+fail. Bootstrap disables loader login and closes database admission before
+releasing the conflict. The admitted restore connection can finish. Its
+measured duration includes this deliberate wait and cannot estimate service RTO.
+
+After the writer exits, bootstrap checks that no target sessions remain.
+It opens the database for grant preparation with the loader still disabled.
+The verifier has SELECT access and starts a repeatable-read, read-only
+transaction. Bootstrap closes admission again and disables verifier login.
+Only the existing verifier session may remain. That session checks target
+identity and the signed expectations. The database stays closed on exit.
+The separate damage cases intentionally alter rows or schema before this
+reader step to prove that both discrepancies are still detected.
+
+This establishes PostgreSQL behavior in the trusted synthetic fixture. A
+connection limit cannot authenticate the first caller. The catalog conflict
+only synchronizes the test. Production admission still requires protected
+route ownership, authenticated single-use access, independent expiry enforcement
+and quarantine on uncertain outcomes. Keep #7 and #21 open.
+
 ## Detached producer check
 
 The optional [producer mode](backup.md#issue-a-signed-producer-receipt)
