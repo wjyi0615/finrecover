@@ -11,8 +11,9 @@ from typing import BinaryIO
 from finrecover.artifact import MAX_ARCHIVE_BYTES, _verified_archive, strict_json
 from finrecover.backup import private_directory, tool_environment
 from finrecover.config import Config
-from finrecover.observations import MAX_RECEIPT_BYTES, valid_source
+from finrecover.observations import MAX_RECEIPT_BYTES, PROFILE, expected_schema, valid_source
 from finrecover.process import OperationError, run_tool
+from finrecover.profile import inspect_archive
 
 NAMESPACE = "finrecover-backup-receipt-v1"
 
@@ -141,4 +142,17 @@ def producer_archive(
     ):
         if signed["run_id"] != run or signed["archive_sha256"] != digest:
             raise OperationError("Producer receipt does not match the verified archive.")
+        if profile == PROFILE:
+            with TemporaryDirectory(dir=state, prefix="coverage-") as directory:
+                check_coverage(archive, signed["expected"], Path(directory).absolute(), timeout)
         yield archive, signed["expected"]
+
+
+def check_coverage(archive, expected, work, timeout, lock_fd=None):
+    tables = expected_schema(expected)
+    counts = inspect_archive(
+        tables, tool_environment(work), work, timeout, lock_fd, archive=archive
+    )
+    if counts != {name: table["row_count"] for name, table in expected.items()}:
+        raise OperationError("Receipt coverage differs from the archive.")
+    archive.seek(0)

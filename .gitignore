@@ -56,3 +56,7 @@ pgpass
 
 # Private unsigned backup observations
 *.observations.json
+
+# Producer enrollment and private detached receipts
+.finrecover-producer/
+*.receipt.json

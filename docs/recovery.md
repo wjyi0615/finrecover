@@ -297,9 +297,9 @@ A host or watchdog failure before fencing completes remains an open condition.
 
 ## Detached producer check
 
-Issue #7 resumes after Phase 4 with an internal check in `provenance.py`.
-No product command signs receipts, enrolls authorities or grants recovery access.
-Existing v1 backups still lack independent evidence by default.
+The optional [producer mode](backup.md#issue-a-signed-producer-receipt)
+issues receipts during a new backup. Enrollment remains manual. Ordinary
+v1 backups lack independent evidence by default. Issue #7 still gates writes.
 
 The caller supplies the selected service and full snapshot ID, an independently
 enrolled source and profile, current OpenSSH allowed-signers and revocation
@@ -324,9 +324,13 @@ The test uses disposable keys and an explicit service principal.
    returning the read-only handle at offset zero. The fixture passes that
    handle to pg_restore and compares observations with the signed expectations.
 
-Expectations are inert data. The check does not interpret them as SQL, approve
-their profile-specific semantics or establish a clean target. Only the
-disposable experiment knows how to compare the synthetic two-table profile.
+For the PG15 profile use the internal `issuance.enrolled_archive` reader with
+an independently provisioned, current policy file. It verifies the detached
+message, checks complete archive definitions and row counts, rechecks policy
+and yields a rewound read-only descriptor. It never executes archive SQL.
+The generic low-level signature check alone cannot establish freshness or
+coverage. The signed row digests still need independent post-restore comparison.
+The historical disposable fixture uses its own profile and policy inputs.
 A production authority must still constrain capture, enforce the approved
 object profile, independently enroll the producer and target, protect routes
 and fence the lease through sealing and verification, including watchdog or

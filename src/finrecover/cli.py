@@ -152,6 +152,7 @@ def execute_backup_command(
     as_json: bool,
     check_profile: bool = False,
     capture_evidence: bool = False,
+    sign_receipt: bool = False,
 ) -> None:
     import math
     import signal
@@ -182,14 +183,18 @@ def execute_backup_command(
                 timeout,
                 check_profile=check_profile,
                 capture_evidence=capture_evidence,
+                sign_receipt=sign_receipt,
             )
         else:
             result = list_snapshots(settings, service, state, timeout)
+        ok = not sign_receipt or result["evidence"] == "signed"
         if as_json:
-            typer.echo(json.dumps({"command": command, "ok": True, "result": result}))
+            typer.echo(json.dumps({"command": command, "ok": ok, "result": result}))
         else:
             # Only curated output, never repository paths/credentials/raw tool messages.
             typer.echo(json.dumps(result, indent=2))
+        if not ok:
+            raise typer.Exit(1)
     except ConfigError as exc:
         report(command, False, exc.messages, as_json)
         raise typer.Exit(2) from None
@@ -214,6 +219,13 @@ def execute_backup_command(
 @app.command()
 def backup(
     service: str,
+    sign_receipt: Annotated[
+        bool,
+        typer.Option(
+            "--sign-receipt",
+            help="Capture and sign with the enrolled producer. Blocks writes. No restore approval.",
+        ),
+    ] = False,
     capture_evidence: Annotated[
         bool,
         typer.Option(
@@ -239,7 +251,15 @@ def backup(
 ) -> None:
     """Back up a PostgreSQL service to an already initialized Restic repository."""
     execute_backup_command(
-        "backup", service, config, state_dir, timeout, as_json, check_profile, capture_evidence
+        "backup",
+        service,
+        config,
+        state_dir,
+        timeout,
+        as_json,
+        check_profile,
+        capture_evidence,
+        sign_receipt,
     )
 
 

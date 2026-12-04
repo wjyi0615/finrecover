@@ -798,3 +798,152 @@ def test_unsigned_snapshot_observations(setup):
     assert not safe_result(failure, env)["ok"]
     assert len(list(directory.glob("*.observations.json"))) == 2
     assert not (directory / "work").exists()
+
+
+def test_live_producer_receipt(setup, monkeypatch):
+    from finrecover.config import parse_config
+    from finrecover.issuance import enrolled_archive
+    from finrecover.process import OperationError
+    from finrecover.provenance import NAMESPACE
+
+    root, env, _, _ = setup
+    service = "example-postgres"
+    database = "producer_" + uuid4().hex
+    execute(["createdb", "-T", "template0", "-E", "UTF8", database], env, root)
+    env["PGDATABASE"] = database
+    env["DATABASE_URL"] = urlsplit(env["DATABASE_URL"])._replace(path="/" + database).geturl()
+    sql = ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-c"]
+    execute(
+        [
+            *sql,
+            "CREATE TABLE items(id int PRIMARY KEY); INSERT INTO items VALUES (1);"
+            "CREATE TABLE empty(id int PRIMARY KEY)",
+        ],
+        env,
+        root,
+    )
+    source = json.loads(
+        execute(
+            [
+                *sql,
+                "SELECT json_build_object('system_id', system_identifier::text,"
+                "'database_oid',oid::bigint,'database_name',datname) "
+                "FROM pg_control_system(),pg_database "
+                "WHERE datname=current_database()",
+            ],
+            env,
+            root,
+        )
+    )
+    enrollment = root / ".finrecover-producer"
+    enrollment.mkdir(mode=0o700)
+    signer = enrollment / service
+    signer.mkdir(mode=0o700)
+    for key in ("signing_key", "other"):
+        execute(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], env, signer)
+    public = " ".join((signer / "signing_key.pub").read_text().split()[:2])
+    now = int(time.time())
+    policy = dict(
+        service=service,
+        profile="postgres15-int4-v1",
+        source=source,
+        valid_from=now - 10,
+        expires_at=now + 3600,
+        public_key=public,
+        revoked_keys=[],
+    )
+    current = signer / "policy.json"
+    independent = root / "independent.json"
+    for path in (current, independent):
+        path.touch(mode=0o600)
+        path.write_text(json.dumps(policy))
+    state = root / "state"
+    signed = [*command(setup, timeout="60"), "--sign-receipt"]
+    raw = execute(signed, env, root, timeout=120)
+    result = safe_result(raw, env)["result"]
+    assert result["backup"] == "succeeded" and result["evidence"] == "signed"
+    assert result["recovery_authorized"] is False
+    assert database.encode() not in raw and public.encode() not in raw
+    path = state / service / (result["run_id"] + ".receipt.json")
+    assert path.stat().st_mode & 0o777 == 0o600
+    bundle = path.read_bytes()
+    pair = json.loads(bundle)
+    receipt = json.loads(pair["receipt"])
+    assert receipt["source"] == source
+    assert set(receipt["expected"]) == {"public.items", "public.empty"}
+    assert receipt["expected"]["public.items"]["row_count"] == 1
+    for field in ("service", "snapshot_id", "run_id", "archive_sha256"):
+        assert receipt[field] == result[field]
+    for key in ("RESTIC_REPOSITORY", "RESTIC_PASSWORD"):
+        monkeypatch.setenv(key, env[key])
+
+    def verify(data):
+        return enrolled_archive(
+            parse_config(TEMPLATE),
+            service,
+            result["snapshot_id"],
+            root / "reader",
+            data,
+            independent,
+        )
+
+    with verify(bundle) as (archive, expected):
+        assert archive.tell() == 0
+        assert hashlib.file_digest(archive, "sha256").hexdigest() == receipt["archive_sha256"]
+        assert expected == receipt["expected"]
+
+    def reject(data):
+        with pytest.raises(OperationError), verify(data):
+            pytest.fail("unapproved evidence accepted")
+
+    reject(
+        json.dumps(
+            {**pair, "receipt": pair["receipt"].replace('"row_count":1', '"row_count":2')}
+        ).encode()
+    )
+    reject(json.dumps({**pair, "signature": "invalid"}).encode())
+    independent.write_text(json.dumps({**policy, "revoked_keys": [public]}))
+    reject(bundle)
+    independent.write_text(json.dumps({**policy, "expires_at": now - 1}))
+    reject(bundle)
+    independent.write_text(json.dumps(policy))
+
+    # Even a genuine signature cannot make partial coverage or wrong bindings valid.
+    for fault in ("missing", "count", "run_id", "archive_sha256", "snapshot_id"):
+        wrong = copy.deepcopy(receipt)
+        if fault == "missing":
+            del wrong["expected"]["public.empty"]
+        elif fault == "count":
+            wrong["expected"]["public.items"]["row_count"] += 1
+        else:
+            wrong[fault] = "0" * len(wrong[fault])
+        message = json.dumps(wrong, sort_keys=True, separators=(",", ":"))
+        (signer / fault).write_text(message)
+        execute(
+            ["ssh-keygen", "-Y", "sign", "-n", NAMESPACE, "-f", "signing_key", fault], env, signer
+        )
+        reject(
+            json.dumps(
+                {"receipt": message, "signature": (signer / (fault + ".sig")).read_text()}
+            ).encode()
+        )
+
+    # A failed issuance preserves the confirmed backup and never signs an old file.
+    (state / service / "old.observations.json").write_text(pair["receipt"])
+    for update in (
+        {"revoked_keys": [public]},
+        {"source": {**source, "database_oid": 1}},
+        {"public_key": " ".join((signer / "other.pub").read_text().split()[:2])},
+    ):
+        current.write_text(json.dumps({**policy, **update}))
+        rejected = safe_result(execute(signed, env, root, expected=1, timeout=120), env)
+        assert not rejected["ok"]
+        outcome = rejected["result"]
+        assert outcome["backup"] == "succeeded" and outcome["evidence"] == "unconfirmed"
+        assert outcome["recovery_authorized"] is False
+        assert any(
+            row["snapshot_id"] == outcome["snapshot_id"] and row["status"] == "succeeded"
+            for row in history_rows(root)
+        )
+        assert list((state / service).glob("*.receipt.json")) == [path]
+        assert not (state / service / "work").exists()

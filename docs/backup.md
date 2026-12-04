@@ -294,3 +294,81 @@ The CLI omits those details. Restic and SQLite formats are unchanged.
 - There is no signature or automatic retention. Keep files private and manage
   their lifetime separately. Never authorize recovery or sign a file based on
   its presence. See [the encoding and trust limits](decisions/0006-recovery-core-scope.md#a2-unsigned-observations).
+
+## Issue a signed producer receipt
+
+Use this experimental mode only on a dedicated trusted producer with the
+[same capture prerequisites](#capture-unsigned-verification-evidence).
+It includes profile and observation capture. It never accepts a saved
+observations file as signing input. Product restore and verify remain disabled.
+
+### Manual enrollment
+
+1. Use a separate producer account and a distinct Ed25519 signing key per
+   service. Keep the account, its home, executable search path, tools and
+   source route under operator control. No untrusted workload or recovery
+   worker may run as this account or read its key. Keep the key and policy
+   outside Restic, controller state, the checkout and all recovery environments.
+2. Under the producer's absolute home, provision
+   `~/.finrecover-producer/SERVICE/`. Both enrollment directories must be
+   owned by the producer and private (0700). Install the OpenSSH private key
+   as `signing_key` and the current public enrollment as `policy.json` (0600,
+   owned regular files, no links). Use a protected local filesystem. OpenSSH
+   must support noninteractive `ssh-keygen -y`, `-Y sign` and `-Y verify`.
+   This path has no agent or passphrase prompt. Restrict access to the host
+   and its storage accordingly.
+3. Independently authenticate the source identity and public key. Distribute
+   the current public policy separately to each verifier under its own
+   protected account. Never derive enrollment from the backup, a receipt,
+   SQLite or the producer's self-reported identity.
+
+The following policy illustrates the exact fields. Replace the synthetic
+identity, public key and expired example times. Use the two public key fields
+without a comment. Times are integer Unix seconds, with an exclusive end.
+An empty revocation array is an explicit assertion that no key is revoked.
+
+```json
+{
+  "service": "example-postgres",
+  "profile": "postgres15-int4-v1",
+  "source": {"system_id": "123", "database_oid": 42, "database_name": "ledger"},
+  "valid_from": 1700000000,
+  "expires_at": 1700086400,
+  "public_key": "ssh-ed25519 REPLACE_WITH_ENROLLED_PUBLIC_KEY",
+  "revoked_keys": []
+}
+```
+
+Use a trusted clock. Renew the policy through your authenticated operator
+channel at least daily while using this mode. Replace it atomically and
+distribute revocations immediately, including the complete two-field public
+key of each revoked signer. Stop issuance and use if freshness, revocation
+delivery or protection against policy rollback is uncertain. There is no
+online revocation service. Expiration alone cannot prove freshness.
+
+### Capture and interpret the result
+
+```sh
+finrecover backup example-postgres --sign-receipt --json
+```
+
+After backup confirmation the producer reads the entire archive back from
+Restic and inspects the verified file. Budget an extra download, temporary
+space for a second archive and rendering time. The existing artifact limit
+is 32 GiB. This happens after the source locks are released. Backup duration
+in the result covers the backup through confirmation and excludes issuance.
+
+| Outcome | Meaning |
+| --- | --- |
+| Exit 0, `backup=succeeded`, `evidence=signed` | The private bundle was published. Recovery remains unauthorized. |
+| Exit 1, `backup=succeeded`, `evidence=unconfirmed` | The backup remains recorded as successful. Treat it as backup-only and inspect enrollment, readback and local state. |
+| Interrupted or missing confirmation | Check history and the repository before any new attempt. Never infer issuance from an existing file. |
+
+Find the private bundle at `<state-dir>/<service>/<run_id>.receipt.json`
+with the same filesystem constraints as unsigned observations. FinRecover
+writes this file automatically with mode 0600. It contains the exact canonical
+JSON message as the string `receipt` and its detached ASCII OpenSSH
+`signature`. Protect both as sensitive metadata. The signing mode publishes
+this bundle instead of a separate unsigned copy. No key, policy or signature
+is added to the Restic snapshot. There is no automatic retry or retroactive
+signing. See [receipt checks](recovery.md#detached-producer-check).
