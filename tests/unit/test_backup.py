@@ -485,3 +485,24 @@ def test_uncertain_cleanup_failure_preserves_evidence(settings, tmp_path, monkey
     assert (work / "private-canary").exists()
     with open_history(state) as jobs:
         assert jobs.pending_backup(service.name) == pending
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_stream_rejection_during_child_exit(tmp_path, monkeypatch, persistent):
+    signal_group = os.killpg
+    calls = []
+
+    def exiting(pid, sig):
+        calls.append(pid)
+        if len(calls) == 1 or persistent:
+            raise PermissionError
+        signal_group(pid, sig)
+
+    def reject(_chunk):
+        raise OperationError("rejected")
+
+    monkeypatch.setattr(os, "killpg", exiting)
+    script = "import time; print(1, flush=True); time.sleep(0.05)"
+    with pytest.raises(PermissionError if persistent else OperationError):
+        run_tool([sys.executable, "-c", script], {}, tmp_path, 2, "test", stdout_chunk=reject)
+    assert len(calls) == 2 and calls[0] == calls[1]

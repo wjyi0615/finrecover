@@ -6,6 +6,7 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO
 
@@ -87,10 +88,16 @@ def run_tool(
         return bytes(output)
     finally:
         # Also kill descendants holding pipes/locks after the group leader exits.
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        with suppress(ProcessLookupError):
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except PermissionError:
+                # On macOS a group leader exiting during stream rejection can
+                # briefly give EPERM before waitpid sees it. Reap if possible,
+                # then signal remaining descendants. A real denial propagates.
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=0.25)
+                os.killpg(process.pid, signal.SIGKILL)
         process.wait()
         process.stdout.close()
         process.stderr.close()
