@@ -35,6 +35,41 @@ No retention deletion, source mutation, PITR, automatic drill environment or RPO
 calculation is implemented in Phase 0. Exact recovery-point timestamps may be
 unknown for logical dumps; record that limit rather than fabricating data-loss metrics.
 
+## Closed allocation trial
+
+Phase 5.1-B1 is an internal experiment. No command accepts an endpoint or
+admits a loader. The only successful observation is a stopped, quarantined
+cluster with `recovery_authorized=false`. Never use this record as a grant.
+
+The source side checks the Restic snapshot and manifest. The offline side
+rechecks the signed service, full snapshot, run, enrolled source, archive
+digest and profile coverage. It holds the verified copy open read-only after
+unlinking it. The receiver cannot independently query Restic or a live source.
+The trial generates public policy alongside synthetic fixtures for repeatability.
+Real policy must arrive independently of the sender and backup.
+
+Use a fresh disposable Compose project with synthetic data only. The first
+command builds the image and leaves a private transfer volume for the second.
+The final command removes only this test project's containers and volumes.
+
+```sh
+docker compose -p finrecover-trial -f tests/integration/compose.yaml up --build --abort-on-container-exit --exit-code-from tests
+docker compose -p finrecover-trial -f tests/integration/compose.yaml run --rm --no-deps closed
+docker compose -p finrecover-trial -f tests/integration/compose.yaml down --volumes --remove-orphans
+```
+
+The receiver has loopback only, a read-only transfer mount and private temporary
+storage. CI also checks that another OS account cannot read the dump or receipt.
+The host record and separate UID are test inputs. They cannot attest tenancy,
+route continuity, live source identity or the privileges of a future worker.
+
+An interrupted authority can leave a running postmaster. Preserve the private
+run directory and `active` marker for inspection. Never clear a marker based on
+age or PID alone. Only the trusted authority may establish that all access has
+ended and retire its disposable resources. No automatic adoption or cleanup
+of a target is implemented. See [ADR 0007](decisions/0007-closed-allocation.md)
+and [the remaining gate](https://github.com/wjyi0615/finrecover/issues/21).
+
 ## Phase 3.1 decision for Issue #7
 
 The first supported destination is a dedicated, single-tenant PostgreSQL recovery

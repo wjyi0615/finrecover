@@ -8,10 +8,10 @@ import stat
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 
-from finrecover.artifact import MAX_ARCHIVE_BYTES, _verified_archive, strict_json
-from finrecover.backup import tool_environment
+from finrecover.artifact import MAX_ARCHIVE_BYTES, _verified_archive, checked_copy, strict_json
+from finrecover.backup import private_directory, tool_environment
 from finrecover.observations import PROFILE, valid_source
 from finrecover.process import OperationError, run_tool
 from finrecover.provenance import NAMESPACE, _verify_receipt, check_coverage, producer_archive
@@ -81,9 +81,10 @@ def _private_file(info):
     )
 
 
-def _read_policy(path, service):
+def check_directory_chain(path):
     _require(path.is_absolute())
-    for parent in set(path.parents) | set(path.resolve(strict=True).parents):
+    resolved = path.resolve(strict=True)
+    for parent in {path, resolved, *path.parents, *resolved.parents}:
         info = parent.lstat()
         # Permit only system-owned path aliases such as macOS /tmp.
         if stat.S_ISLNK(info.st_mode):
@@ -91,6 +92,10 @@ def _read_policy(path, service):
             continue
         _require(stat.S_ISDIR(info.st_mode) and info.st_uid in (0, os.getuid()))
         _require(not info.st_mode & 0o022 or info.st_mode & stat.S_ISVTX)
+
+
+def _read_policy(path, service):
+    check_directory_chain(path.parent)
     _private_file(path.lstat())
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
@@ -165,23 +170,48 @@ def _issue_live(config, work, message, timeout, lock_fd):
     ).encode()
 
 
-@contextmanager
-def enrolled_archive(config, service, snapshot, state, bundle, policy_path, timeout=3600):
-    """Internal read-only check. The caller supplies an independent protected policy path."""
+def _bundle_bytes(bundle):
     _require(isinstance(bundle, bytes) and 0 < len(bundle) <= 256 * 1024)
     pair = strict_json(bundle)
     _require(isinstance(pair, dict) and pair.keys() == {"receipt", "signature"})
     _require(all(isinstance(value, str) and value.isascii() for value in pair.values()))
+    return {key: value.encode("ascii") for key, value in pair.items()}
+
+
+@contextmanager
+def enrolled_archive(config, service, snapshot, state, bundle, policy_path, timeout=3600):
+    """Internal read-only check. The caller supplies an independent protected policy path."""
     initial = _read_policy(policy_path, service)
     with producer_archive(
         config,
         service,
         snapshot,
         state,
-        receipt=pair["receipt"].encode(),
-        signature=pair["signature"].encode(),
+        **_bundle_bytes(bundle),
         timeout=timeout,
         **initial[1],
     ) as verified:
         _require(_read_policy(policy_path, service) == initial)
         yield verified
+
+
+@contextmanager
+def staged_archive(service, snapshot, state, bundle, policy_path, incoming, timeout=3600):
+    """Authenticate an offline copy without source, signer or repository credentials."""
+    private_directory(state)
+    initial = _read_policy(policy_path, service)
+    with TemporaryDirectory(dir=state, prefix="stage-") as directory:
+        work = Path(directory).absolute()
+        signed = _verify_receipt(work, service, snapshot, **_bundle_bytes(bundle), **initial[1])
+        info = os.fstat(incoming.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_ARCHIVE_BYTES:
+            raise OperationError("Expected a bounded regular archive file.")
+
+        def copy(write):
+            while chunk := incoming.read(65536):
+                write(chunk)
+
+        with checked_copy(work, info.st_size, signed["archive_sha256"], copy) as archive:
+            check_coverage(archive, signed["expected"], work, timeout)
+            _require(_read_policy(policy_path, service) == initial)
+            yield archive, signed

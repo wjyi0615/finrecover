@@ -91,6 +91,10 @@ jobs:
           persist-credentials: false
       - name: Run disposable Compose integration tests
         run: docker compose -p finrecover-test -f tests/integration/compose.yaml up --build --abort-on-container-exit --exit-code-from tests
+      - name: Qualify closed allocation offline and check separate identity
+        run: |
+          docker compose -p finrecover-test -f tests/integration/compose.yaml run --rm --no-deps closed
+          docker compose -p finrecover-test -f tests/integration/compose.yaml run --rm --no-deps --user nobody closed sh -ec 'test "$(id -u)" != 0 && test ! -r /handoff/archive && test ! -r /handoff/bundle'
       - name: Remove disposable containers
         if: always()
         run: docker compose -p finrecover-test -f tests/integration/compose.yaml down --volumes --remove-orphans

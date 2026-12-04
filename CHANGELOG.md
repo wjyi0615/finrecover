@@ -29,4 +29,7 @@
 - Phase 5.1-A3 adds optional live producer signing with independent policy,
   repository readback and explicit backup-only outcomes on issuance failure.
 
+- Phase 5.1-B adds an internal offline transfer and closed allocation trial.
+  No recovery command or loader access is enabled.
+
 No release has been published.

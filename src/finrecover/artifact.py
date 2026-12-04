@@ -157,23 +157,8 @@ def _verified_archive(
         if len(raw) != sizes["/manifest.json"]:
             raise OperationError("Manifest size mismatch.")
         expected = manifest_digest(raw, service, runs[0], size)
-        # Open both handles before unlinking the empty file. Only the read-only
-        # handle survives verification, including when passed directly to pg_restore.
-        with (
-            NamedTemporaryFile(dir=work, delete=False) as writer,
-            open(writer.name, "rb") as archive,
-        ):
-            if not os.path.samestat(os.fstat(writer.fileno()), os.fstat(archive.fileno())):
-                raise OperationError("Archive file identity changed.")
-            os.unlink(writer.name)
-            digest = hashlib.sha256()
 
-            def write(chunk: bytes) -> None:
-                if writer.tell() + len(chunk) > size:
-                    raise OperationError("Archive exceeds declared size.")
-                writer.write(chunk)
-                digest.update(chunk)
-
+        def download(write):
             run_tool(
                 [*cmd, "dump", snapshot, "/database.dump"],
                 env,
@@ -182,10 +167,31 @@ def _verified_archive(
                 "archive download",
                 stdout_chunk=write,
             )
-            if writer.tell() != size or digest.hexdigest() != expected:
-                raise OperationError("Archive size or SHA-256 mismatch.")
-            writer.close()
-            # Positional read keeps both Python and child-process stdin at byte zero.
-            if os.pread(archive.fileno(), 5, 0) != b"PGDMP":
-                raise OperationError("Expected a PostgreSQL custom archive.")
+
+        with checked_copy(work, size, expected, download) as archive:
             yield archive, runs[0], expected
+
+
+@contextmanager
+def checked_copy(work, size, expected, download):
+    """Keep only a read-only descriptor to the exact bytes checked."""
+    with NamedTemporaryFile(dir=work, delete=False) as writer, open(writer.name, "rb") as archive:
+        if not os.path.samestat(os.fstat(writer.fileno()), os.fstat(archive.fileno())):
+            raise OperationError("Archive file identity changed.")
+        os.unlink(writer.name)
+        digest = hashlib.sha256()
+
+        def write(chunk: bytes) -> None:
+            if writer.tell() + len(chunk) > size:
+                raise OperationError("Archive exceeds declared size.")
+            writer.write(chunk)
+            digest.update(chunk)
+
+        download(write)
+        if writer.tell() != size or digest.hexdigest() != expected:
+            raise OperationError("Archive size or SHA-256 mismatch.")
+        writer.close()
+        # Positional read keeps both Python and child-process stdin at byte zero.
+        if os.pread(archive.fileno(), 5, 0) != b"PGDMP":
+            raise OperationError("Expected a PostgreSQL custom archive.")
+        yield archive

@@ -13,11 +13,15 @@ services:
       timeout: 3s
       retries: 30
   tests:
+    image: finrecover-integration:local
+    volumes:
+      - handoff:/handoff
     build:
       context: ../..
       dockerfile: tests/integration/Dockerfile
     environment:
       FINRECOVER_INTEGRATION: "1"
+      FINRECOVER_TEST_HANDOFF: "1"
       FINRECOVER_RESTORE_PROBE: "1"
       TEST_DATABASE_URL: postgresql://testuser:disposable-test-only@postgres:5432/testdb?sslmode=disable
     tmpfs:
@@ -25,3 +29,21 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+  closed:
+    profiles: ["qualification"]
+    image: finrecover-integration:local
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:mode=1777,size=512m
+    volumes:
+      - handoff:/handoff:ro
+    environment:
+      FINRECOVER_CLOSED_TRIAL: "1"
+      FINRECOVER_RESTORE_PROBE: "1"
+    command: ["/app/.venv/bin/pytest", "-q", "-p", "no:cacheprovider", "-m", "integration", "tests/design/test_allocation.py::test_offline_linux_handoff"]
+
+volumes:
+  handoff: {}
