@@ -7,18 +7,16 @@ import os
 import pwd
 import re
 import signal
-import socket
 import stat
 import subprocess
-import sys
 import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from finrecover.artifact import strict_json
 from finrecover.backup import private_directory, tool_environment
-from finrecover.issuance import _read_policy, check_directory_chain, staged_archive
+from finrecover.enrollment import STATE, authority_check, worker_check
+from finrecover.issuance import authenticated_copy, check_directory_chain
 from finrecover.process import OperationError, run_tool
 from finrecover.profile import _check_tool
 
@@ -313,57 +311,32 @@ class ClosedCluster:
         )
 
 
-def _host_binding(enrollment, service, selector):
-    """Necessary checks for the closed Linux trial. They cannot attest host exclusivity."""
-    require(sys.platform == "linux" and os.getuid() != 0)
-    require({name for _, name in socket.if_nameindex()} == {"lo"})
-    require(re.fullmatch("[a-z][a-z0-9_-]{0,62}", selector))
-    check_directory_chain(enrollment)
-    identity(enrollment, stat.S_ISDIR)
-    path = enrollment / "host.json"
-    identity(path, stat.S_ISREG)
-    require(path.stat().st_nlink == 1 and 0 < path.stat().st_size <= 4096)
-    host = strict_json(path.read_bytes())
-    require(
-        isinstance(host, dict)
-        and host.keys()
-        == {"environment", "service", "boot_id", "authority_uid", "loader_uid", "expires_at"}
-    )
-    require(host["environment"] == selector and host["service"] == service)
-    require(host["boot_id"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip())
-    require(type(host["authority_uid"]) is int and host["authority_uid"] == os.getuid())
-    uid = host["loader_uid"]
-    require(type(uid) is int and 0 < uid < 2**31 and uid != os.getuid())
-    try:
-        pwd.getpwuid(uid)
-    except KeyError:
-        raise OperationError("Unknown recovery OS identity.") from None
-    require(type(host["expires_at"]) is int and time.time() < host["expires_at"])
-    return host
-
-
-def qualify_closed(service, snapshot, incoming, bundle, enrollment, root):
-    """Consume one offline trial. Return only a stopped, quarantined observation."""
+def qualify_closed(service, snapshot, incoming, bundle):
+    """Observe a stopped allocation. No record can authorize a restore."""
     selector = os.environ.get(service.recovery.target_env, "")
-    policy = enrollment / "policy.json"
-    host = _host_binding(enrollment, service.name, selector)
-    initial = _read_policy(policy, service.name)
-    with exclusive_epoch(root) as run:
-        with staged_archive(service.name, snapshot, run, bundle, policy, incoming) as (
+    host, policy, binding = authority_check(service.name, selector)
+    identity(STATE, stat.S_ISDIR)
+    with exclusive_epoch(STATE / "runs") as run:
+        with authenticated_copy(service.name, snapshot, run, bundle, policy, incoming) as (
             archive,
             signed,
+            _,
         ):
-            require(archive.tell() == 0)
-            require(_host_binding(enrollment, service.name, selector) == host)
-            require(_read_policy(policy, service.name) == initial)
+            require(authority_check(service.name, selector)[2] == binding)
             with ClosedCluster(run, 120).started() as cluster:
                 target = cluster.allocate(signed["source"]["system_id"])
+                worker_check(archive, signed, binding, selector, host["worker"])
+                require(
+                    cluster.live(signed["source"]["system_id"])
+                    == (target["system_id"], target["started"])
+                )
         cluster.remaining()
-        require(_host_binding(enrollment, service.name, selector) == host)
-        require(_read_policy(policy, service.name) == initial)
+        require(authority_check(service.name, selector)[2] == binding)
         record = dict(
             epoch=run.name,
-            host=host,
+            enrollment_sha256=binding,
+            authority=host["authority"],
+            worker=host["worker"],
             target=target,
             service=service.name,
             snapshot_id=snapshot,
