@@ -242,9 +242,14 @@ the dedicated host under [#21](https://github.com/wjyi0615/finrecover/issues/21)
 
 ## Abrupt Linux guest reboot
 
-The x86_64 CI job boots a networkless QEMU guest twice on one synthetic ext4
-disk. A fresh Compose producer supplies only the synthetic archive, snapshot ID,
-signed bundle and public policy. No private signing key enters the guest.
+The x86_64 CI job starts a networkless QEMU guest on a synthetic ext4 disk.
+Before backup the fixture administrator generates a disposable signing key
+and queries the selected PostgreSQL instance directly for its system ID,
+database OID and name. The administrator pins these values, the public key,
+service, profile and validity window outside the producer. Only the signing
+fixture receives the private key on temporary storage. The guest receives
+the administrator policy separately from the archive, snapshot ID and signed
+bundle. No sender policy or private key enters the guest.
 Before launch the host fixes a 240-second lifetime with ten more seconds
 to confirm termination.
 
@@ -265,6 +270,10 @@ old host fields must pass against the old boot and fail against the current
 one. Reuse must fail and ordinary PostgreSQL restart must explicitly deny
 both bootstrap connections for each interrupted allocation. Missing evidence
 fails the job. The interrupted reader never counts as successful verification.
+Before restarting, the host copies the powered-off disk. The copy must also
+reject both stale registrations with the same machine identity and valid time
+window, refuse epoch reuse and deny ordinary access. A live memory clone can
+retain a boot ID. This cold-copy check cannot detect such a clone.
 
 To repeat, use a disposable Ubuntu x86_64 runner with Docker, Python, GNU tar,
 fakeroot, e2fsprogs and qemu-system-x86. Run from the repository root.
@@ -279,9 +288,12 @@ fields. It does not reboot the runner or mount host devices. The disposable
 runner owns the temporary image and serial logs. This covers one abrupt guest
 restart after the marker was persisted. It cannot prove physical storage
 durability, site boot policy, full enrollment or isolation through verification.
-The guest trusts its synthetic installer and namespace setup. The source and
-policy arrive together for testing. This cannot establish independent site
-trust or exclude another process already inside the worker namespace.
+The guest trusts its synthetic installer and namespace setup. The same CI
+administrator controls both sides. A deployment still needs independent
+administrator enrollment, authenticated source access, current key revocation
+information, exclusive control inside the worker namespace and an external
+way to reject live clones or replay. A matching local registration alone
+cannot establish those properties. Keep product admission disabled.
 The host and its clock must remain responsive. The observation is sampled.
 This trial cannot exclude a commit racing termination or prove rollback.
 

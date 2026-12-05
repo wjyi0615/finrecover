@@ -1,4 +1,4 @@
-"""Start two fresh emulators on one synthetic disk and require distinct evidence."""
+"""Check abrupt power loss, ordinary reboot and a cold copy of the interrupted disk."""
 
 import signal
 import subprocess
@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 
-def boot(work, marker):
+def boot(work, marker, disk="disk"):
     (kernel,) = (work / "root/boot").glob("vmlinuz-*")
     (initrd,) = (work / "root/boot").glob("initrd.img-*")
     command = [
@@ -31,12 +31,12 @@ def boot(work, marker):
         "-initrd",
         str(initrd),
         "-drive",
-        f"file={work / 'disk'},format=raw,if=virtio,cache=writethrough",
+        f"file={work / disk},format=raw,if=virtio,cache=writethrough",
         "-append",
         "console=ttyS0 root=/dev/vda rw rootwait panic=1 "
         "init=/app/tests/design/boot_trial.py finrecover_trial=1",
     ]
-    log = work / marker
+    log = work / f"{disk}-{marker}"
     # Fix expiry before launching the guest. No message from the guest can
     # extend it. Reserve ten seconds to confirm exit before the outer limit.
     cutoff = time.monotonic() + 240
@@ -98,4 +98,13 @@ def boot(work, marker):
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
     boot(directory, "FINRECOVER_ACTIVE_TRANSACTION")
+    # Copy before either restart can change the interrupted evidence.
+    subprocess.run(
+        ["cp", "--reflink=auto", "--sparse=always", "disk", "clone"],
+        cwd=directory,
+        check=True,
+        timeout=90,
+    )
     boot(directory, "FINRECOVER_CLOSED_AFTER_REBOOT")
+    boot(directory, "FINRECOVER_CLOSED_AFTER_REBOOT", disk="clone")
+    print("PASS cold copy rejected stale registration, reuse and ordinary access", flush=True)

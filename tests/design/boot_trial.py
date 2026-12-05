@@ -105,17 +105,19 @@ def second_boot(machine, boot):
     previous = json.loads(RECORD.read_bytes())
     host = previous["host"]
     now = int(time.time())
-    _validate(host, machine, host["boot_id"], now)
     registration = json.loads(Path("/etc/finrecover/recovery.json").read_bytes())
     if registration["boot_id"] != host["boot_id"]:
         raise RuntimeError("Unexpected enrolled boot identity.")
     if boot == host["boot_id"] or interrupted_run(ROOT).name != previous["epoch"]:
         raise RuntimeError("Expected a new boot with the same quarantined epoch.")
-    try:
-        _validate(host, machine, boot, now)
-    except OperationError:
-        pass
-    else:
+    # Check the actual signed-drill registration as well as the writer fixture.
+    # Expiry, a different machine or malformed data must not satisfy this test.
+    for record in (host, registration):
+        _validate(record, machine, host["boot_id"], now)
+        try:
+            _validate(record, machine, boot, now)
+        except OperationError:
+            continue
         raise RuntimeError("Old boot binding survived.")
     restart(ROOT)
     restart(SEALED)
