@@ -43,6 +43,16 @@ def fence(container, cutoff, armed):
     return "finished" if status == "0" else "primary"
 
 
+def stop_guard(guard, cutoff):
+    os.kill(guard.pid, signal.SIGSTOP)
+    while time.monotonic() < cutoff:
+        state = os.waitid(os.P_PID, guard.pid, os.WSTOPPED | os.WNOHANG)
+        if state and state.si_code == os.CLD_STOPPED and state.si_status == signal.SIGSTOP:
+            return
+        time.sleep(0.05)
+    raise RuntimeError("Guard suspension was not confirmed.")
+
+
 def interrupt_guard(guard, case, cutoff):
     if case == "guard_dead":
         guard.kill()
@@ -50,14 +60,7 @@ def interrupt_guard(guard, case, cutoff):
         if guard.exitcode != -signal.SIGKILL:
             raise RuntimeError("Guard death was not confirmed.")
     elif case == "lost_ack":
-        os.kill(guard.pid, signal.SIGSTOP)
-        while time.monotonic() < cutoff:
-            state = os.waitid(os.P_PID, guard.pid, os.WSTOPPED | os.WNOHANG)
-            if state and state.si_code == os.CLD_STOPPED and state.si_status == signal.SIGSTOP:
-                break
-            time.sleep(0.05)
-        else:
-            raise RuntimeError("Guard suspension was not confirmed.")
+        stop_guard(guard, cutoff)
     if time.monotonic() >= cutoff:
         raise RuntimeError("Guard fault was too late.")
 
@@ -130,8 +133,8 @@ def supervise(authority, root, case):
         guard.close()
 
 
-def trial(project, case):
-    compose = [
+def compose_run(project):
+    return [
         "docker",
         "compose",
         "-p",
@@ -142,6 +145,10 @@ def trial(project, case):
         "-T",
         "--no-deps",
     ]
+
+
+def trial(project, case):
+    compose = compose_run(project)
     worker = run(*compose, "-d", "drill-worker", "worker", case)
     authority = run(*compose, "-d", "drill", "authority", case)
     root = "/bridge/" + case
