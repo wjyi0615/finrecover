@@ -85,8 +85,11 @@ The [closed allocation trial](recovery.md#closed-allocation-trial) covers only
 part of B1. Independent enrollment and B2 enforcement remain release blockers
 under [#21](https://github.com/wjyi0615/finrecover/issues/21) and #7.
 
-B1 may proceed independently of A. Support one dedicated, administrator-controlled
-Linux recovery host with a fresh disposable PostgreSQL 15 cluster per run.
+B1 may proceed independently of A. Qualify one dedicated, administrator-controlled
+Linux recovery host with a fresh disposable VM and PostgreSQL 15 cluster per run.
+The [admission review](decisions/0009-alpha-admission.md) defines the candidate
+deployment, remaining tests and the minimum durable handoff. No deployment has
+passed all gates yet.
 Use a protected local Unix socket, separate OS identities, no production route,
 no shared tenants and no network DB listener. Stage verified inputs across a
 controlled boundary without giving the loader source, repository or bootstrap

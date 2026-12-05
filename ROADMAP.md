@@ -33,7 +33,9 @@ cover A1 and A2. A3 adds [producer receipts](docs/backup.md#issue-a-signed-produ
 [Administrator enrollment](docs/recovery.md#administrator-enrollment-and-worker-separation)
 separates archive inspection from PostgreSQL bootstrap in the closed trial.
 [Independent enrollment and resource fencing](https://github.com/wjyi0615/finrecover/issues/21)
-remain prerequisites under #7. Phase 5.2 stays blocked.
+remain prerequisites under #7. Phase 5.2 stays blocked. The
+[Phase 5.1 review](docs/decisions/0009-alpha-admission.md) narrows qualification
+to one disposable Linux VM per attempt and lists the outstanding evidence.
 
 | Phase | Independently reviewable outcome |
 | --- | --- |
