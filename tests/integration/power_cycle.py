@@ -1,10 +1,62 @@
 """Check abrupt power loss, ordinary reboot and a cold copy of the interrupted disk."""
 
+import multiprocessing
+import os
 import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+from enrolled_deadline import stop_guard
+
+PENDING = b"FINRECOVER_WRITER_ACTIVE_COMMIT_WAITING"
+
+
+def expire(handle, deadline):
+    time.sleep(max(0, deadline - time.monotonic()))
+    signal.pidfd_send_signal(handle, signal.SIGKILL)
+
+
+def interrupt_primary(vm, log, cutoff):
+    # Both children inherit a kernel handle to this exact emulator. Neither
+    # consults guest output or depends on the other timer making progress.
+    ctx = multiprocessing.get_context("fork")
+    handle = os.pidfd_open(vm.pid)
+    timers = []
+    try:
+        primary_deadline = cutoff - 20
+        for deadline in (primary_deadline, cutoff):
+            timer = ctx.Process(target=expire, args=(handle, deadline))
+            timer.start()
+            timers.append(timer)
+        primary, fallback = timers
+        time.sleep(max(0, primary_deadline - 15 - time.monotonic()))
+        before = log.stat().st_size
+        time.sleep(max(0, primary_deadline - 5 - time.monotonic()))
+        if PENDING not in log.read_bytes()[before:].splitlines():
+            print(log.read_bytes()[-2400:].decode(errors="replace"))
+            raise RuntimeError("No pending commit before primary expiry.")
+        stop_guard(primary, primary_deadline)
+        time.sleep(max(0, cutoff - 10 - time.monotonic()))
+        previous_size = log.stat().st_size
+        status = Path(f"/proc/{primary.pid}/status").read_text()
+        if "State:\tT (stopped)" not in status or vm.poll() is not None:
+            raise RuntimeError("Expected a missed primary expiry with a live guest.")
+        result = vm.wait(timeout=max(0, cutoff + 10 - time.monotonic()))
+        fallback.join(2)
+        if result != -signal.SIGKILL or fallback.exitcode != 0 or time.monotonic() >= cutoff + 10:
+            raise RuntimeError("Fallback eviction was not confirmed in time.")
+        if PENDING not in log.read_bytes()[previous_size:].splitlines():
+            raise RuntimeError("Missing pending commit after primary expiry.")
+        print("PASS stopped external timer missed expiry, fallback removed the live VM", flush=True)
+    finally:
+        os.close(handle)
+        for timer in timers:
+            if timer.is_alive():
+                timer.kill()
+            timer.join(3)
+            timer.close()
 
 
 def boot(work, marker, disk="disk"):
@@ -48,17 +100,7 @@ def boot(work, marker, disk="disk"):
     ):
         try:
             if marker == "FINRECOVER_ACTIVE_TRANSACTION":
-                time.sleep(max(0, cutoff - 10 - time.monotonic()))
-                previous_size = log.stat().st_size
-                try:
-                    vm.wait(timeout=max(0, cutoff - time.monotonic()))
-                except subprocess.TimeoutExpired:
-                    vm.kill()
-                    if vm.wait(timeout=10) != -signal.SIGKILL or time.monotonic() >= cutoff + 10:
-                        raise RuntimeError("Guest eviction was not confirmed in time.") from None
-                else:
-                    print(log.read_bytes()[-2400:].decode(errors="replace"))
-                    raise RuntimeError("Guest exited before external eviction.")
+                interrupt_primary(vm, log, cutoff)
                 evidence = log.read_bytes()
                 lines = evidence.splitlines()
                 stopped = b"FINRECOVER_SUPERVISOR_STOPPED"
@@ -71,8 +113,6 @@ def boot(work, marker, disk="disk"):
                 if any(item not in lines for item in required):
                     print(evidence[-2400:].decode(errors="replace"))
                     raise RuntimeError("Missing integrated guest evidence.")
-                if b"FINRECOVER_WRITER_STILL_ACTIVE" not in evidence[previous_size:].splitlines():
-                    raise RuntimeError("Missing recent independent database observation.")
                 print(marker, flush=True)
                 print(
                     "PASS signed guest restore, same-UID denial and sealed reader interruption",
@@ -82,7 +122,13 @@ def boot(work, marker, disk="disk"):
                 return
             deadline = time.monotonic() + 240
             while time.monotonic() < deadline and vm.poll() is None:
-                if marker.encode() in log.read_bytes().splitlines():
+                lines = log.read_bytes().splitlines()
+                if marker.encode() in lines:
+                    if b"FINRECOVER_UNACKNOWLEDGED_LOCAL_COMMIT" not in lines:
+                        raise RuntimeError("Missing offline WAL evidence.")
+                    print(
+                        "PASS local commit without acknowledgement remains quarantined", flush=True
+                    )
                     print(marker, flush=True)
                     return
                 time.sleep(0.2)

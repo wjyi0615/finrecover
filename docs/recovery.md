@@ -250,8 +250,11 @@ service, profile and validity window outside the producer. Only the signing
 fixture receives the private key on temporary storage. The guest receives
 the administrator policy separately from the archive, snapshot ID and signed
 bundle. No sender policy or private key enters the guest.
-Before launch the host fixes a 240-second lifetime with ten more seconds
-to confirm termination.
+Before launch the host fixes two deadlines. Separate host processes hold
+Linux process descriptors for this emulator. The test suspends the primary
+timer before its 220-second deadline. The fallback must remove the guest at
+240 seconds with another ten seconds to confirm exit. Neither timer waits
+for guest progress. The interval after the missed deadline is unsafe.
 
 Guest init installs the fixture registration. The authority and worker drop
 capabilities and use distinct accounts. Private mount and PID namespaces hide
@@ -261,10 +264,22 @@ the signed restore and restricted reader checks. A second stops its authority
 inside verification with database admission closed. A separate observer must
 still see the stopped authority and sealed reader during the final sample.
 
-The existing writer control starts a transaction with a delayed commit
-and suspends its supervisor. Guest init confirms the stop. A separate observer
-must still see the live transaction within ten seconds of external power
-removal. Guest progress cannot extend the lifetime. The second
+The separate writer cluster keeps one transaction open. Another session
+issues a real commit with synchronous replication configured to wait for an
+absent standby. This deliberately holds acknowledgement after local WAL flush.
+Guest init confirms supervisor suspension. An observer must see the open
+writer, pending commit and interrupted reader before primary expiry and
+again in the final ten seconds before external removal.
+
+Before PostgreSQL restarts, the test uses pg_waldump on the recorded transaction
+and WAL range to require a local commit record. This is offline diagnostic
+evidence only. The interrupted operation remains indeterminate. Never infer
+rollback from lost acknowledgement, report recovery success or retry it.
+Both interrupted allocations must refuse admission again after the restart
+check and retain their original quarantine without a replacement allocation.
+This tests the allocation boundary. Product recovery remains disabled.
+
+The second
 boot must have a new kernel boot ID and the original interrupted epoch. The
 old host fields must pass against the old boot and fail against the current
 one. Reuse must fail and ordinary PostgreSQL restart must explicitly deny
@@ -294,8 +309,11 @@ administrator enrollment, authenticated source access, current key revocation
 information, exclusive control inside the worker namespace and an external
 way to reject live clones or replay. A matching local registration alone
 cannot establish those properties. Keep product admission disabled.
-The host and its clock must remain responsive. The observation is sampled.
-This trial cannot exclude a commit racing termination or prove rollback.
+Both timers share the external host, kernel and clock. Their simultaneous
+loss remains outside this guarantee. The observation is sampled. The test
+spans expiry during acknowledgement and cannot guarantee an exact cutoff
+for durable writes. A deployment requiring such a cutoff must stay closed
+unless independent enforcement can establish it.
 
 ## Phase 3.1 decision for Issue #7
 
