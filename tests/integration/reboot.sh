@@ -7,18 +7,40 @@ guest=$(docker create finrecover-reboot:local)
 compose=(docker compose -p "fr-guest-$$" -f tests/integration/compose.yaml)
 trap 'docker rm "$guest" >/dev/null; "${compose[@]}" down --volumes --remove-orphans; rm -rf -- "$work"' EXIT
 "${compose[@]}" up -d --wait postgres
-"${compose[@]}" run --rm -T --no-deps tests /app/.venv/bin/pytest -q -p no:cacheprovider \
-    --basetemp=/scratch/pytest tests/integration/test_real_backup.py::test_live_producer_receipt
-# Transfer only this fresh synthetic archive, its signed evidence and public policy.
-"${compose[@]}" run --rm -T --no-deps --entrypoint tar tests -C / -cf - \
-    handoff/archive handoff/bundle handoff/snapshot public/policy.json > "$work/fixture.tar"
+# The fixture administrator selects the key and queries the source directly
+# before the producer runs. Never accept a policy or tar paths from the sender.
+ssh-keygen -q -t ed25519 -N '' -C synthetic -f "$work/signer"
+"${compose[@]}" exec -T postgres createdb -U testuser -T template0 -E UTF8 guest_source
+"${compose[@]}" exec -T postgres psql -XqAtw -U testuser -d guest_source \
+    -v ON_ERROR_STOP=1 -v key="$(cut -d ' ' -f 1,2 "$work/signer.pub")" > "$work/policy.json" <<'SQL'
+SELECT json_build_object(
+    'service', 'example-postgres', 'profile', 'postgres15-int4-v1',
+    'source', json_build_object('system_id', system_identifier::text,
+                                'database_oid', oid::bigint, 'database_name', datname),
+    'valid_from', extract(epoch FROM now())::bigint - 10,
+    'expires_at', extract(epoch FROM now())::bigint + 3600,
+    'public_key', :'key', 'revoked_keys', json_build_array())
+FROM pg_control_system(), pg_database WHERE datname=current_database();
+SQL
+test -s "$work/policy.json"
+"${compose[@]}" run --rm -T --no-deps -e FINRECOVER_GUEST_PRODUCER=1 tests sh -ec '
+    umask 077
+    cat > /scratch/signer
+    exec /app/.venv/bin/pytest -q -p no:cacheprovider --basetemp=/scratch/pytest \
+        tests/integration/test_real_backup.py::test_live_producer_receipt
+' < "$work/signer"
+for name in archive bundle snapshot; do
+    "${compose[@]}" run --rm -T --no-deps tests cat "/handoff/$name" > "$work/$name"
+done
 docker export "$guest" > "$work/root.tar"
 (
     cd "$work"
     mkdir root
     truncate -s 3G disk
     fakeroot sh -ec 'tar --numeric-owner --same-owner -xf root.tar -C root
-        tar --numeric-owner --same-owner -xf fixture.tar -C root
+        install -m 0644 policy.json root/public/policy.json
+        install -m 0600 archive bundle snapshot root/handoff/
+        chown --reference=root/handoff root/handoff/*
         mkfs.ext4 -q -F -d root disk'
 )
 python3 tests/integration/power_cycle.py "$work"

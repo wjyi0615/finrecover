@@ -808,8 +808,10 @@ def test_live_producer_receipt(setup, monkeypatch):
 
     root, env, _, _ = setup
     service = "example-postgres"
-    database = "producer_" + uuid4().hex
-    execute(["createdb", "-T", "template0", "-E", "UTF8", database], env, root)
+    guest = os.environ.get("FINRECOVER_GUEST_PRODUCER") == "1"
+    database = "guest_source" if guest else "producer_" + uuid4().hex
+    if not guest:
+        execute(["createdb", "-T", "template0", "-E", "UTF8", database], env, root)
     env["PGDATABASE"] = database
     env["DATABASE_URL"] = urlsplit(env["DATABASE_URL"])._replace(path="/" + database).geturl()
     sql = ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-c"]
@@ -840,6 +842,12 @@ def test_live_producer_receipt(setup, monkeypatch):
     signer = enrollment / service
     signer.mkdir(mode=0o700)
     for key in ("signing_key", "other"):
+        if guest and key == "signing_key":
+            Path("/scratch/signer").rename(signer / key)
+            (signer / "signing_key.pub").write_bytes(
+                execute(["ssh-keygen", "-y", "-f", key], env, signer)
+            )
+            continue
         execute(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], env, signer)
     public = " ".join((signer / "signing_key.pub").read_text().split()[:2])
     now = int(time.time())
@@ -923,9 +931,10 @@ def test_live_producer_receipt(setup, monkeypatch):
             destination = Path("/handoff") / name
             destination.touch(mode=0o600, exist_ok=False)
             destination.write_bytes(data)
-        public_fixture = Path("/public/policy.json")
-        public_fixture.touch(mode=0o644, exist_ok=False)
-        public_fixture.write_bytes(independent.read_bytes())
+        if not guest:
+            public_fixture = Path("/public/policy.json")
+            public_fixture.touch(mode=0o644, exist_ok=False)
+            public_fixture.write_bytes(independent.read_bytes())
 
     def reject(data):
         with pytest.raises(OperationError), verify(data):
@@ -943,6 +952,12 @@ def test_live_producer_receipt(setup, monkeypatch):
         pytest.fail("revoked producer accepted offline")
     independent.write_text(json.dumps({**policy, "expires_at": now - 1}))
     reject(bundle)
+    for change in (
+        {"source": {**source, "database_oid": 1}},
+        {"public_key": " ".join((signer / "other.pub").read_text().split()[:2])},
+    ):
+        independent.write_text(json.dumps({**policy, **change}))
+        reject(bundle)
     independent.write_text(json.dumps(policy))
 
     # Even a genuine signature cannot make partial coverage or wrong bindings valid.
