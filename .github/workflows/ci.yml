@@ -99,6 +99,8 @@ jobs:
         run: bash tests/integration/fence.sh finrecover-test
       - name: Exercise the enrolled signed drill under an independent deadline
         run: python3 tests/integration/enrolled_deadline.py finrecover-test
+      - name: Reproduce unsafe shared admission and simultaneous timer suspension
+        run: python3 tests/integration/shared_admission.py finrecover-test
       - name: Remove disposable containers
         if: always()
         run: docker compose -p finrecover-test -f tests/integration/compose.yaml down --volumes --remove-orphans

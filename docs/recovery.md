@@ -56,6 +56,7 @@ The final command removes only this test project's containers and volumes.
 docker compose -p finrecover-trial -f tests/integration/compose.yaml up --build --abort-on-container-exit --exit-code-from tests
 bash tests/integration/enrollment.sh finrecover-trial
 python3 tests/integration/enrolled_deadline.py finrecover-trial
+python3 tests/integration/shared_admission.py finrecover-trial
 bash tests/integration/fence.sh finrecover-trial
 docker compose -p finrecover-trial -f tests/integration/compose.yaml down --volumes --remove-orphans
 ```
@@ -150,6 +151,31 @@ The fixture assumes exclusive control of the worker UID. It does not exclude a
 compromised peer, cloned host or malicious administrator. The catalog conflict
 coordinates the experiment and cannot authorize arbitrary archives. Keep
 product writes disabled pending deployment-specific isolation under #21.
+
+## Admission decision for Phase 5.2
+
+Keep product recovery disabled. A passing shared admission test reproduces
+two unsafe conditions in a disposable fixture. It must never grant access.
+
+1. Publish the same socket without a catalog conflict. Require rejection of
+   an unrelated UID. A separate client sharing the worker UID and mount must
+   be able to take the first loader session without receiving the inspected
+   archive. The role limit rejects the next client. It cannot choose the first.
+2. Withdraw the route, disable login and close database admission. Suspend
+   the authority and both host timers while PostgreSQL keeps running. After
+   the confirmation window, require a commit and read the row in a new
+   transaction. Terminate the allocation and check denied reuse and restart.
+   Quarantine cannot undo a commit. This models lost supervision with a live
+   database. The separate guest power cut tests closed restart.
+
+Before enabling recovery, independently qualify a dedicated Linux deployment
+with one isolated worker identity and private route per run. Prove another
+process cannot reach that route or inherit access, including before the first
+connection. Bind the live source and policy to the enrolled host and exclude
+production routes and clones. Demonstrate that loss of supervision prevents
+late writes through verification, including a stalled runtime. Two timers
+on that runtime cannot establish this. Preserve quarantine on uncertainty.
+Track evidence in [#21](https://github.com/wjyi0615/finrecover/issues/21).
 
 ## Session eviction trial
 

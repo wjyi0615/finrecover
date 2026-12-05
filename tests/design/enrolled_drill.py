@@ -277,6 +277,28 @@ def fixture_expectations():
     }
 
 
+def expose_without_conflict(root, cluster):
+    # Negative control. No archive is handed out and no catalog lock orders clients.
+    route = root / cluster.endpoint.name
+    os.link(cluster.endpoint, route)
+    try:
+        route.chmod(0o722)
+        until((root / "connected").exists, time.monotonic() + 25)
+    finally:
+        cluster.endpoint.chmod(0o700)
+        route.unlink()
+    cluster.sql(f"ALTER ROLE {cluster.loader} NOLOGIN")
+    cluster.sql(f"ALTER DATABASE {cluster.database} ALLOW_CONNECTIONS false")
+    assert (
+        cluster.sql(
+            f"SELECT usename FROM pg_stat_activity WHERE datname='{cluster.database}' "
+            "AND state='idle in transaction' AND backend_xid IS NOT NULL"
+        )
+        == cluster.loader.encode()
+    )
+    checkpoint(root, "shared")
+
+
 def authority(root, endpoint):
     host, policy, binding = authority_check(SERVICE, "trial")
     incoming = Path("/handoff")
@@ -297,6 +319,9 @@ def authority(root, endpoint):
             with ClosedCluster(run, 120).started() as cluster:
                 target = cluster.allocate(source)
                 configure_peers(cluster)
+                if root.name == "shared":
+                    expose_without_conflict(root, cluster)
+                    raise RuntimeError("Negative control must never reach verification.")
                 with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as channel:
                     channel.settimeout(60)
                     channel.connect(str(endpoint))
@@ -316,7 +341,7 @@ if __name__ == "__main__":
     if (
         not __debug__
         or os.environ.get("FINRECOVER_CLOSED_TRIAL") != "1"
-        or case not in ("complete", "restore", "verify", "guard_dead", "lost_ack")
+        or case not in ("complete", "restore", "verify", "guard_dead", "lost_ack", "shared")
     ):
         raise RuntimeError("Disposable Compose trial required.")
     root = Path("/bridge") / case
