@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from fence_namespace import client_env, interrupted_run, restart, until
+from guest_drill import SEALED, integrated
 
 from finrecover.allocation import ClosedCluster, exclusive_epoch
 from finrecover.enrollment import _validate
@@ -55,7 +56,7 @@ def first_boot(machine, boot):
             try:
                 session.stdin.write(
                     b"BEGIN;\nCREATE TABLE public.pending(id int);\n"
-                    b"INSERT INTO public.pending VALUES (1);\nSELECT pg_sleep(240);\nCOMMIT;\n"
+                    b"INSERT INTO public.pending VALUES (1);\nSELECT pg_sleep(360);\nCOMMIT;\n"
                 )
                 session.stdin.flush()
                 until(lambda: cluster.sql(ACTIVE) == b"1", time.monotonic() + 30)
@@ -69,10 +70,19 @@ def first_boot(machine, boot):
                 session.kill()
 
 
-def observe():
+def observe(authority_pid):
     # Independent evidence that stopping the supervisor leaves a live writer.
     run = interrupted_run(ROOT)
+    sealed = interrupted_run(SEALED)
+    reader = f"""SELECT a.usename FROM pg_stat_activity a
+                JOIN pg_database d ON d.oid=a.datid
+                JOIN pg_roles r ON r.rolname=a.usename
+                WHERE d.datname='drill_{sealed.name}' AND NOT d.datallowconn
+                AND NOT r.rolcanlogin AND a.state='idle in transaction'"""
     while True:
+        status = Path(f"/proc/{authority_pid}/status").read_text()
+        if "State:\tT (stopped)" not in status:
+            raise RuntimeError("Interrupted authority resumed.")
         count = subprocess.check_output(
             ["psql", "-XqAtw", "-d", "postgres", "-c", ACTIVE],
             env=client_env(run),
@@ -80,6 +90,13 @@ def observe():
         )
         if count.strip() != b"1":
             raise RuntimeError("Lost the active transaction before power removal.")
+        role = subprocess.check_output(
+            ["psql", "-XqAtw", "-d", "postgres", "-c", reader],
+            env=client_env(sealed),
+            timeout=5,
+        )
+        if role.strip() != b"verifier":
+            raise RuntimeError("Lost the sealed reader before power removal.")
         print("FINRECOVER_WRITER_STILL_ACTIVE", flush=True)
         time.sleep(2)
 
@@ -89,6 +106,9 @@ def second_boot(machine, boot):
     host = previous["host"]
     now = int(time.time())
     _validate(host, machine, host["boot_id"], now)
+    registration = json.loads(Path("/etc/finrecover/recovery.json").read_bytes())
+    if registration["boot_id"] != host["boot_id"]:
+        raise RuntimeError("Unexpected enrolled boot identity.")
     if boot == host["boot_id"] or interrupted_run(ROOT).name != previous["epoch"]:
         raise RuntimeError("Expected a new boot with the same quarantined epoch.")
     try:
@@ -98,6 +118,7 @@ def second_boot(machine, boot):
     else:
         raise RuntimeError("Old boot binding survived.")
     restart(ROOT)
+    restart(SEALED)
     print("FINRECOVER_CLOSED_AFTER_REBOOT", flush=True)
 
 
@@ -110,6 +131,8 @@ if __name__ == "__main__":
         subprocess.run(
             ["mount", "-t", "tmpfs", "tmpfs", "/dev/shm"], env=env, check=True, timeout=5
         )
+        if not RECORD.exists():
+            interrupted_authority = integrated(env)
         with subprocess.Popen(
             [sys.executable, __file__],
             env=env,
@@ -121,7 +144,7 @@ if __name__ == "__main__":
             if state.si_code == os.CLD_STOPPED and state.si_status == signal.SIGSTOP:
                 print("FINRECOVER_SUPERVISOR_STOPPED", flush=True)
                 subprocess.run(
-                    [sys.executable, __file__, "observe"],
+                    [sys.executable, __file__, "observe", str(interrupted_authority.pid)],
                     env=env,
                     user="postgres",
                     group="postgres",
@@ -132,8 +155,8 @@ if __name__ == "__main__":
             if supervisor.wait(timeout=300) != 0:
                 raise RuntimeError("Guest supervisor failed.")
         time.sleep(30)
-    elif sys.argv[1:] == ["observe"]:
-        observe()
+    elif sys.argv[1:2] == ["observe"]:
+        observe(int(sys.argv[2]))
     else:
         machine = Path("/etc/machine-id").read_text().strip()
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()

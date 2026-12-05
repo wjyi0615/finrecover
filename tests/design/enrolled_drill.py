@@ -1,4 +1,4 @@
-"""Disposable Compose fixture only. No caller-selected database, route or archive."""
+"""Disposable Linux fixture only. No caller-selected database, route or archive."""
 
 import errno
 import hashlib
@@ -6,6 +6,7 @@ import json
 import os
 import re
 import selectors
+import signal
 import socket
 import subprocess
 import sys
@@ -266,6 +267,9 @@ def verify(root, cluster, target):
             cluster.sql(f"SELECT usename FROM pg_stat_activity WHERE datname='{db}'") == b"verifier"
         )
         checkpoint(root, "verify")
+        if root.name == "sealed":
+            os.kill(os.getpid(), signal.SIGSTOP)
+            raise RuntimeError("Interrupted reader must never resume.")
         output, _ = reader.communicate(
             b"""
             SET LOCAL search_path=pg_catalog;
@@ -356,7 +360,7 @@ def authority(root, endpoint):
                     channel.connect(str(endpoint))
                     _peer(channel, host["worker"])
                     assert channel.recv(65) == binding.encode()
-                    load = private_restore if root.name == "private" else restore
+                    load = private_restore if root.name in ("private", "sealed") else restore
                     load(root, cluster, channel, archive, signed, binding)
                 assert cluster.live(source) == (target["system_id"], target["started"])
                 assert authority_check(SERVICE, "trial")[2] == binding
@@ -372,9 +376,18 @@ if __name__ == "__main__":
         not __debug__
         or os.environ.get("FINRECOVER_CLOSED_TRIAL") != "1"
         or case
-        not in ("complete", "restore", "verify", "guard_dead", "lost_ack", "shared", "private")
+        not in (
+            "complete",
+            "restore",
+            "verify",
+            "guard_dead",
+            "lost_ack",
+            "shared",
+            "private",
+            "sealed",
+        )
     ):
-        raise RuntimeError("Disposable Compose trial required.")
+        raise RuntimeError("Disposable Linux trial required.")
     root = Path("/bridge") / case
     endpoint = SOCKET.with_name(case)
     if action == "worker":
