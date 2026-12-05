@@ -67,6 +67,24 @@ services:
       - exchange:/run/finrecover-worker
     command: ["/app/.venv/bin/python", "tests/design/inspect_trial.py"]
 
+  drill:
+    <<: *offline
+    volumes:
+      - handoff:/handoff:ro
+      - registration:/etc/finrecover:ro
+      - bridge:/bridge
+      - exchange:/run/finrecover-worker:ro
+    entrypoint: ["/app/.venv/bin/python", "/app/tests/design/enrolled_drill.py"]
+
+  drill-worker:
+    <<: *offline
+    user: frworker:frworker
+    volumes:
+      - registration:/etc/finrecover:ro
+      - bridge:/bridge:ro
+      - exchange:/run/finrecover-worker
+    entrypoint: ["/app/.venv/bin/python", "/app/tests/design/enrolled_drill.py"]
+
   fence:
     profiles: ["qualification"]
     image: finrecover-integration:local
@@ -87,3 +105,4 @@ volumes:
   registration: {}
   authority: {}
   exchange: {}
+  bridge: {}

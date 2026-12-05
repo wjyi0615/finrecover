@@ -1,0 +1,304 @@
+"""Disposable Compose fixture only. No caller-selected database, route or archive."""
+
+import errno
+import hashlib
+import json
+import os
+import re
+import selectors
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from fence_namespace import restart, until
+
+from finrecover.allocation import ClosedCluster, exclusive_epoch
+from finrecover.backup import tool_environment
+from finrecover.enrollment import SOCKET, _enrolled, _peer, authority_check, inspected_archive
+from finrecover.issuance import authenticated_copy
+
+SERVICE = "example-postgres"
+
+
+def checkpoint(root, stage):
+    if root.name == stage:
+        (root / "interrupt").touch(exist_ok=False)
+        time.sleep(90)
+        raise RuntimeError("External deadline did not terminate the trial.")
+
+
+def worker(root, endpoint):
+    host, _, binding = _enrolled("worker", SERVICE, "trial")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+        listener.bind(str(endpoint))
+        endpoint.chmod(0o622)
+        listener.listen(1)
+        listener.settimeout(60)
+        channel, _ = listener.accept()
+        with channel, tempfile.TemporaryDirectory() as tmp:
+            channel.settimeout(60)
+            _peer(channel, host["authority"])
+            channel.sendall(binding.encode())
+            with inspected_archive(channel, host["authority"]["uid"]) as (archive, digest):
+                epoch = (root / "epoch").read_text()
+                assert re.fullmatch("[0-9a-f]{32}", epoch)
+                assert not os.access(root, os.W_OK) and not os.access(root / "runs", os.X_OK)
+                try:
+                    os.link(root / ".s.PGSQL.5432", root / "alternate")
+                except OSError as exc:
+                    assert exc.errno in (errno.EROFS, errno.EACCES, errno.EPERM)
+                else:
+                    raise AssertionError("Worker could publish another route.")
+                assert _enrolled("worker", SERVICE, "trial")[2] == binding
+                result = subprocess.run(
+                    [
+                        "pg_restore",
+                        "--single-transaction",
+                        "--exit-on-error",
+                        "--no-owner",
+                        "--no-privileges",
+                        "--no-password",
+                        "--dbname",
+                        f"host={root} port=5432 dbname=drill_{epoch} user=loader_{epoch} "
+                        "requirepeer=postgres connect_timeout=3",
+                    ],
+                    env=tool_environment(Path(tmp)),
+                    cwd=tmp,
+                    stdin=archive,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=60,
+                )
+                if result.returncode and root.name == "restore":
+                    sys.exit(72)
+                result.check_returncode()
+                channel.sendall(digest.encode())
+
+
+def configure_peers(cluster):
+    # Only this fixture changes the running peer map. Ordinary restart retains
+    # the reject-only default. Remove temporary rules before enabling LOGIN.
+    db, loader = cluster.database, cluster.loader
+    hba = cluster.run / "bootstrap.hba"
+    ident = cluster.data / "pg_ident.conf"
+    ident.write_text(f"trial frworker {loader}\ntrial postgres verifier\n")
+    hba.write_text(
+        f"local postgres,{db} postgres peer\n"
+        f"local {db} {loader},verifier peer map=trial\nlocal all all reject\n"
+    )
+    previous = cluster.sql("SELECT pg_conf_load_time()")
+    assert cluster.sql("SELECT pg_reload_conf()") == b"t"
+    until(lambda: cluster.sql("SELECT pg_conf_load_time()") != previous, cluster.deadline)
+    hba.unlink()
+    # The bootstrap lock holder also counts toward the database connection limit.
+    cluster.sql(f"ALTER DATABASE {db} CONNECTION LIMIT 2")
+    cluster.sql(f"ALTER DATABASE {db} ALLOW_CONNECTIONS true")
+    cluster.sql(f"GRANT CREATE ON SCHEMA public TO {loader}", db)
+    cluster.sql(f"GRANT CONNECT ON DATABASE {db} TO {loader}")
+    cluster.sql(f"ALTER ROLE {loader} LOGIN CONNECTION LIMIT 1")
+
+
+@contextmanager
+def session(cluster, role):
+    with subprocess.Popen(
+        [
+            "psql",
+            "-XqAtw",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            f"dbname={cluster.database} user={role} requirepeer=postgres",
+        ],
+        env=cluster.env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def restore(root, cluster, channel, archive, signed, binding):
+    # Hold a synthetic catalog conflict until the real loader has connected.
+    # Publishing a hard link avoids resolving a mutable alias. The worker mount
+    # is read-only and the private socket directory remains inaccessible.
+    db, loader = cluster.database, cluster.loader
+    with session(cluster, "postgres") as holder:
+        holder.stdin.write(b"BEGIN; CREATE TABLE public.items(id int);\n")
+        holder.stdin.flush()
+        until(
+            lambda: (
+                cluster.sql(
+                    f"SELECT count(*) FROM pg_stat_activity WHERE datname='{db}' "
+                    "AND state='idle in transaction'"
+                )
+                == b"1"
+            ),
+            cluster.deadline,
+        )
+        route = root / cluster.endpoint.name
+        os.link(cluster.endpoint, route)
+        try:
+            route.chmod(0o722)
+            assert route.samefile(cluster.endpoint)
+            assert authority_check(SERVICE, "trial")[2] == binding
+            packet = json.dumps(
+                dict(expected=signed["expected"], sha256=signed["archive_sha256"])
+            ).encode()
+            assert socket.send_fds(channel, [packet], [archive.fileno()]) == len(packet)
+
+            # Observe on the already connected bootstrap session so no client
+            # resolves a new path during the temporary publication interval.
+            def admitted():
+                holder.stdin.write(
+                    (
+                        "DO $$ BEGIN PERFORM pg_stat_clear_snapshot(); END $$; "
+                        f"SELECT count(*) FROM pg_stat_activity WHERE datname='{db}' "
+                        f"AND usename='{loader}' AND wait_event_type='Lock' "
+                        "AND backend_xid IS NOT NULL;\n"
+                    ).encode()
+                )
+                holder.stdin.flush()
+                with selectors.DefaultSelector() as ready:
+                    ready.register(holder.stdout, selectors.EVENT_READ)
+                    assert ready.select(3)
+                return holder.stdout.readline() == b"1\n"
+
+            until(admitted, time.monotonic() + 15)
+        finally:
+            cluster.endpoint.chmod(0o700)
+            route.unlink()
+        cluster.sql(f"ALTER ROLE {loader} NOLOGIN")
+        cluster.sql(f"ALTER DATABASE {db} ALLOW_CONNECTIONS false")
+        checkpoint(root, "restore")
+        holder.communicate(b"ROLLBACK;\n", timeout=5)
+        assert holder.returncode == 0
+        assert channel.recv(65) == signed["archive_sha256"].encode()
+
+
+def verify(root, cluster, target):
+    db = cluster.database
+    cluster.sql(f"ALTER DATABASE {db} CONNECTION LIMIT 1")
+    cluster.sql(f"ALTER DATABASE {db} ALLOW_CONNECTIONS true")
+    cluster.sql("CREATE ROLE verifier NOLOGIN CONNECTION LIMIT 1")
+    cluster.sql("GRANT SELECT ON public.items, public.empty TO verifier", db)
+    cluster.sql(f"GRANT CONNECT ON DATABASE {db} TO verifier")
+    cluster.sql("ALTER ROLE verifier LOGIN")
+    with session(cluster, "verifier") as reader:
+        reader.stdin.write(b"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n")
+        reader.stdin.flush()
+        until(
+            lambda: (
+                cluster.sql(
+                    f"SELECT usename FROM pg_stat_activity WHERE datname='{db}' "
+                    "AND state='idle in transaction'"
+                )
+                == b"verifier"
+            ),
+            cluster.deadline,
+        )
+        cluster.sql(f"ALTER DATABASE {db} ALLOW_CONNECTIONS false")
+        cluster.sql("ALTER ROLE verifier NOLOGIN")
+        assert (
+            cluster.sql(f"SELECT usename FROM pg_stat_activity WHERE datname='{db}'") == b"verifier"
+        )
+        checkpoint(root, "verify")
+        output, _ = reader.communicate(
+            b"""
+            SET LOCAL search_path=pg_catalog;
+            SELECT oid FROM pg_database WHERE datname=current_database() AND NOT datallowconn;
+            SHOW transaction_read_only;
+            SELECT c.relname,a.attname,a.atttypid::regtype,a.attnotnull,k.conname,
+                   pg_get_constraintdef(k.oid)
+            FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid
+            LEFT JOIN pg_constraint k ON k.conrelid=c.oid
+            WHERE c.relnamespace='public'::regnamespace AND c.relkind='r'
+              AND a.attnum>0 AND NOT a.attisdropped ORDER BY c.relname;
+            SELECT id FROM public.items ORDER BY id;
+            SELECT count(*) FROM public.empty;
+            COMMIT;
+        """,
+            timeout=10,
+        )
+        assert reader.returncode == 0
+    assert output.decode().splitlines() == [
+        str(target["database_oid"]),
+        "on",
+        "empty|id|integer|t|empty_pkey|PRIMARY KEY (id)",
+        "items|id|integer|t|items_pkey|PRIMARY KEY (id)",
+        "1",
+        "0",
+    ]
+
+
+def fixture_expectations():
+    return {
+        f"public.{name}": dict(
+            columns=[dict(name="id", type="int4", nullable=False)],
+            primary_key=dict(name=name + "_pkey", column="id"),
+            row_count=count,
+            sha256=hashlib.sha256(data).hexdigest(),
+        )
+        for name, count, data in (("empty", 0, b""), ("items", 1, b"\x01\0\0\0\x01"))
+    }
+
+
+def authority(root, endpoint):
+    host, policy, binding = authority_check(SERVICE, "trial")
+    incoming = Path("/handoff")
+    root.mkdir(mode=0o755)
+    until((root / "armed").exists, time.monotonic() + 30)
+    with exclusive_epoch(root / "runs") as run, (incoming / "archive").open("rb") as stream:
+        (root / "epoch").write_text(run.name)
+        with authenticated_copy(
+            SERVICE,
+            (incoming / "snapshot").read_text(),
+            run,
+            (incoming / "bundle").read_bytes(),
+            policy,
+            stream,
+        ) as (archive, signed, _):
+            assert signed["expected"] == fixture_expectations()
+            source = signed["source"]["system_id"]
+            with ClosedCluster(run, 120).started() as cluster:
+                target = cluster.allocate(source)
+                configure_peers(cluster)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as channel:
+                    channel.settimeout(60)
+                    channel.connect(str(endpoint))
+                    _peer(channel, host["worker"])
+                    assert channel.recv(65) == binding.encode()
+                    restore(root, cluster, channel, archive, signed, binding)
+                assert cluster.live(source) == (target["system_id"], target["started"])
+                assert authority_check(SERVICE, "trial")[2] == binding
+                verify(root, cluster, target)
+                assert cluster.live(source) == (target["system_id"], target["started"])
+                assert authority_check(SERVICE, "trial")[2] == binding
+    print("PASS synthetic signed drill, closed reader handoff and stopped allocation", flush=True)
+
+
+if __name__ == "__main__":
+    action, case = sys.argv[1:]
+    if (
+        not __debug__
+        or os.environ.get("FINRECOVER_CLOSED_TRIAL") != "1"
+        or case not in ("complete", "restore", "verify")
+    ):
+        raise RuntimeError("Disposable Compose trial required.")
+    root = Path("/bridge") / case
+    endpoint = SOCKET.with_name(case)
+    if action == "worker":
+        worker(root, endpoint)
+    elif action == "authority":
+        authority(root, endpoint)
+    elif action == "restart":
+        restart(root / "runs")
+    else:
+        raise ValueError("Unknown action.")
