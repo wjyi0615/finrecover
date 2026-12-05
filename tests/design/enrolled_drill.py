@@ -140,6 +140,38 @@ def scalar(holder, sql):
     return line
 
 
+def send_archive(channel, archive, signed):
+    packet = json.dumps(dict(expected=signed["expected"], sha256=signed["archive_sha256"])).encode()
+    assert socket.send_fds(channel, [packet], [archive.fileno()]) == len(packet)
+
+
+def private_restore(root, cluster, channel, archive, signed, binding):
+    # Only the one worker and authority mount this allocation. Test the
+    # outsider while login is open, before giving the worker its descriptor.
+    route = root / cluster.endpoint.name
+    os.link(cluster.endpoint, route)
+    try:
+        route.chmod(0o722)
+        (root / "published").touch(exist_ok=False)
+        until((root / "denied").exists, time.monotonic() + 12)
+        assert route.samefile(cluster.endpoint)
+        assert authority_check(SERVICE, "trial")[2] == binding
+        send_archive(channel, archive, signed)
+        assert channel.recv(65) == signed["archive_sha256"].encode()
+    finally:
+        cluster.endpoint.chmod(0o700)
+        route.unlink()
+    cluster.sql(f"ALTER ROLE {cluster.loader} NOLOGIN")
+    cluster.sql(f"ALTER DATABASE {cluster.database} ALLOW_CONNECTIONS false")
+    until(
+        lambda: (
+            cluster.sql(f"SELECT count(*) FROM pg_stat_activity WHERE datname='{cluster.database}'")
+            == b"0"
+        ),
+        time.monotonic() + 3,
+    )
+
+
 def restore(root, cluster, channel, archive, signed, binding):
     # Hold a synthetic catalog conflict until the real loader has connected.
     # Publishing a hard link avoids resolving a mutable alias. The worker mount
@@ -164,10 +196,7 @@ def restore(root, cluster, channel, archive, signed, binding):
             route.chmod(0o722)
             assert route.samefile(cluster.endpoint)
             assert authority_check(SERVICE, "trial")[2] == binding
-            packet = json.dumps(
-                dict(expected=signed["expected"], sha256=signed["archive_sha256"])
-            ).encode()
-            assert socket.send_fds(channel, [packet], [archive.fileno()]) == len(packet)
+            send_archive(channel, archive, signed)
 
             # Observe on the already connected bootstrap session so no client
             # resolves a new path during the temporary publication interval.
@@ -327,7 +356,8 @@ def authority(root, endpoint):
                     channel.connect(str(endpoint))
                     _peer(channel, host["worker"])
                     assert channel.recv(65) == binding.encode()
-                    restore(root, cluster, channel, archive, signed, binding)
+                    load = private_restore if root.name == "private" else restore
+                    load(root, cluster, channel, archive, signed, binding)
                 assert cluster.live(source) == (target["system_id"], target["started"])
                 assert authority_check(SERVICE, "trial")[2] == binding
                 verify(root, cluster, target)
@@ -341,7 +371,8 @@ if __name__ == "__main__":
     if (
         not __debug__
         or os.environ.get("FINRECOVER_CLOSED_TRIAL") != "1"
-        or case not in ("complete", "restore", "verify", "guard_dead", "lost_ack", "shared")
+        or case
+        not in ("complete", "restore", "verify", "guard_dead", "lost_ack", "shared", "private")
     ):
         raise RuntimeError("Disposable Compose trial required.")
     root = Path("/bridge") / case

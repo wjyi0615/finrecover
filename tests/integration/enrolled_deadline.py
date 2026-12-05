@@ -2,6 +2,7 @@
 
 import multiprocessing
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -92,7 +93,49 @@ def suspend(authority, root, cutoff):
         raise RuntimeError("Supervisor suspension was too late.")
 
 
-def supervise(authority, root, case):
+def check_private_route(compose, authority, worker, root):
+    admin = ["docker", "exec", authority]
+    run(
+        *admin,
+        "sh",
+        "-ec",
+        "until test -f /bridge/private/published; do sleep 0.1; done",
+        timeout=10,
+    )
+    epoch = run(*admin, "cat", root + "/epoch")
+    if not re.fullmatch("[0-9a-f]{32}", epoch):
+        raise RuntimeError("Invalid private allocation.")
+    uid = run("docker", "exec", worker, "id", "-u")
+    result = subprocess.run(
+        [
+            *compose,
+            "--rm",
+            "--entrypoint",
+            "sh",
+            "drill-worker",
+            "-ec",
+            'test "$(id -u)" = "$1"; test ! -e /run/finrecover-worker/private; '
+            'exec psql -Xw -d "$2" -c "SELECT 1"',
+            "sh",
+            uid,
+            f"host={root} dbname=drill_{epoch} user=loader_{epoch} "
+            "requirepeer=postgres connect_timeout=2",
+        ],
+        capture_output=True,
+        timeout=8,
+    )
+    if (
+        result.returncode != 2
+        or b"No such file or directory" not in result.stderr
+        or (root + "/.s.PGSQL.5432").encode() not in result.stderr
+    ):
+        raise RuntimeError("Missing explicit denial of the same-UID outsider.")
+    run(*admin, "test", "-S", root + "/.s.PGSQL.5432")
+    run(*admin, "touch", root + "/denied")
+    print("PASS private route denied the same UID before first admission", flush=True)
+
+
+def supervise(authority, root, case, compose, worker):
     # The outer observer never waits for the primary or the fault injector.
     ctx = multiprocessing.get_context("spawn")
     control, child = ctx.Pipe()
@@ -109,7 +152,9 @@ def supervise(authority, root, case):
             if not armed.wait(3) or not guard.is_alive() or observer.done():
                 raise RuntimeError("External deadline unavailable.")
             run("docker", "exec", authority, "touch", root + "/armed", timeout=3)
-            if case != "complete":
+            if case == "private":
+                check_private_route(compose, authority, worker, root)
+            elif case != "complete":
                 suspend(authority, root, cutoff)
                 interrupt_guard(guard, case, cutoff)
             outcome = observer.result(timeout=46)
@@ -117,12 +162,12 @@ def supervise(authority, root, case):
                 if outcome != "fallback":
                     raise RuntimeError("Fallback termination was not confirmed.")
                 return
-            if case == "complete":
+            if case in ("complete", "private"):
                 if outcome != "finished" or time.monotonic() >= cutoff:
                     raise RuntimeError("Missing or late completion.")
                 control.send_bytes(b"finished")
             guard.join(5)
-            expected = ("finished", 0) if case == "complete" else ("primary", 75)
+            expected = ("finished", 0) if case in ("complete", "private") else ("primary", 75)
             if (outcome, guard.exitcode) != expected:
                 raise RuntimeError("Independent deadline outcome mismatch.")
     finally:
@@ -149,8 +194,11 @@ def compose_run(project):
 
 def trial(project, case):
     compose = compose_run(project)
-    worker = run(*compose, "-d", "drill-worker", "worker", case)
-    authority = run(*compose, "-d", "drill", "authority", case)
+    loader, owner = (
+        ("private-worker", "private-drill") if case == "private" else ("drill-worker", "drill")
+    )
+    worker = run(*compose, "-d", loader, "worker", case)
+    authority = run(*compose, "-d", owner, "authority", case)
     root = "/bridge/" + case
     try:
         run(
@@ -165,12 +213,12 @@ def trial(project, case):
             case,
             timeout=10,
         )
-        supervise(authority, root, case)
+        supervise(authority, root, case, compose, worker)
         status = run("docker", "wait", worker, timeout=10)
         expected = {"restore": "72", "guard_dead": "72", "lost_ack": "73"}
         if status != expected.get(case, "0"):
             raise RuntimeError("Unexpected worker outcome.")
-        if case != "complete":
+        if case not in ("complete", "private"):
             run(*compose, "--rm", "drill", "restart", case)
         print(f"PASS enrolled drill {case}", flush=True)
     finally:
@@ -189,5 +237,5 @@ def trial(project, case):
 
 
 if __name__ == "__main__":
-    for case in ("complete", "restore", "verify", "guard_dead", "lost_ack"):
+    for case in ("complete", "restore", "verify", "guard_dead", "lost_ack", "private"):
         trial(sys.argv[1], case)
