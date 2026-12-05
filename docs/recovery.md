@@ -124,16 +124,29 @@ account. That session checks the expected database OID, read-only mode and
 the exact schema and contents of the two signed fixture tables with admission
 closed again. The cluster stops and remains quarantined.
 
-In two more runs the harness suspends the authority during restore or during
-the reader transaction. A separate host timer starts before admission and
-terminates the authority container after 25 seconds regardless of progress.
-The test budgets another 10 seconds to confirm termination. It requires
-retained quarantine, refusal of epoch reuse and explicit denial on ordinary
-restart. A lost result remains uncertain even if a commit was possible.
+Before admission the harness arms a host guard and a separate observer. The
+guard terminates the authority container at 25 seconds. The observer requires
+confirmation by 35 seconds or attempts termination itself with another 10
+seconds for confirmation. The harness exercises four interruptions.
 
-These test intervals are not a commit deadline. Termination takes time and
-the host timer and container runtime must remain responsive. Only the dedicated
-fixture worker is assumed to control its UID. The test does not exclude a
+| Suspended authority | Required observation |
+| --- | --- |
+| Restore blocked on the catalog conflict | Primary terminates the container and the loader fails |
+| Read-only verification in progress | Primary terminates the container after the loader has succeeded |
+| Blocked restore and killed primary | Confirm guard death and require fallback termination |
+| Committed restore and stopped primary | Confirm guard suspension and require fallback termination without a completion message |
+
+In the last case the original bootstrap session releases its own conflict and
+reads the committed fixture row with admission still closed. The worker
+withholds its result and observes channel closure. This is evidence that a
+missing result can follow a commit. The operation stays indeterminate. Never
+retry it or infer rollback. Every interruption must retain quarantine, refuse
+epoch reuse and explicitly deny ordinary restart access.
+
+These intervals bound the experiment only. Writes can race termination.
+Both observers depend on the same host and container runtime. Simultaneous
+loss, a hard commit cutoff and real deployment isolation remain unproven.
+The fixture assumes exclusive control of the worker UID. It does not exclude a
 compromised peer, cloned host or malicious administrator. The catalog conflict
 coordinates the experiment and cannot authorize arbitrary archives. Keep
 product writes disabled pending deployment-specific isolation under #21.
