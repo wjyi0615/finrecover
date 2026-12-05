@@ -152,6 +152,20 @@ compromised peer, cloned host or malicious administrator. The catalog conflict
 coordinates the experiment and cannot authorize arbitrary archives. Keep
 product writes disabled pending deployment-specific isolation under #21.
 
+## Private route control
+
+The private drill uses one fresh Compose project per allocation. Only the
+authority and its worker mount the two private socket volumes. The worker
+sees the database route read-only. Before archive delivery, another container
+with the same numeric UID and the exact connection details must fail to find
+the live socket. Only then may the worker receive the inspected archive,
+restore without a catalog conflict and hand off to the restricted reader.
+The authority withdraws the route and checks for zero remaining sessions.
+
+This separates mount access across containers. It assumes exclusive control
+inside the worker and a trusted runtime. It does not assign a unique host UID,
+exclude a second process inside that container or authorize sharing a project.
+
 ## Admission decision for Phase 5.2
 
 Keep product recovery disabled. A passing shared admission test reproduces
@@ -175,6 +189,8 @@ connection. Bind the live source and policy to the enrolled host and exclude
 production routes and clones. Demonstrate that loss of supervision prevents
 late writes through verification, including a stalled runtime. Two timers
 on that runtime cannot establish this. Preserve quarantine on uncertainty.
+The private route and external VM expiry are separate experiments. Require
+both on the same enrolled deployment through the end of verification.
 Track evidence in [#21](https://github.com/wjyi0615/finrecover/issues/21).
 
 ## Session eviction trial
@@ -226,8 +242,11 @@ the dedicated host under [#21](https://github.com/wjyi0615/finrecover/issues/21)
 ## Abrupt Linux guest reboot
 
 The x86_64 CI job boots a networkless QEMU guest twice on one synthetic ext4
-disk. The first boot starts a private cluster and observes a transaction with
-an assigned transaction ID before the host terminates the emulator. The second
+disk. Before launch the host fixes a 150-second lifetime with ten more seconds
+to confirm termination. The guest starts a transaction with a delayed commit
+and suspends its supervisor. Guest init confirms the stop. A separate observer
+must still see the live transaction within ten seconds of external power
+removal. Guest progress cannot extend the lifetime. The second
 boot must have a new kernel boot ID and the original interrupted epoch. The
 old host fields must pass against the old boot and fail against the current
 one. Reuse must fail and ordinary PostgreSQL restart must explicitly deny
@@ -246,6 +265,8 @@ fields. It does not reboot the runner or mount host devices. The disposable
 runner owns the temporary image and serial logs. This covers one abrupt guest
 restart after the marker was persisted. It cannot prove physical storage
 durability, site boot policy, full enrollment or isolation through verification.
+The host and its clock must remain responsive. The observation is sampled.
+This trial cannot exclude a commit racing termination or prove rollback.
 
 ## Phase 3.1 decision for Issue #7
 

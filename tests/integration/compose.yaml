@@ -67,7 +67,7 @@ services:
       - exchange:/run/finrecover-worker
     command: ["/app/.venv/bin/python", "tests/design/inspect_trial.py"]
 
-  drill:
+  drill: &drill
     <<: *offline
     volumes:
       - handoff:/handoff:ro
@@ -76,7 +76,7 @@ services:
       - exchange:/run/finrecover-worker:ro
     entrypoint: ["/app/.venv/bin/python", "/app/tests/design/enrolled_drill.py"]
 
-  drill-worker:
+  drill-worker: &drill-worker
     <<: *offline
     user: frworker:frworker
     volumes:
@@ -84,6 +84,23 @@ services:
       - bridge:/bridge:ro
       - exchange:/run/finrecover-worker
     entrypoint: ["/app/.venv/bin/python", "/app/tests/design/enrolled_drill.py"]
+
+  # One private allocation per fresh Compose project. No other service gets
+  # either socket mount, even when its numeric worker identity matches.
+  private-drill:
+    <<: *drill
+    volumes:
+      - handoff:/handoff:ro
+      - registration:/etc/finrecover:ro
+      - private_bridge:/bridge
+      - private_exchange:/run/finrecover-worker:ro
+
+  private-worker:
+    <<: *drill-worker
+    volumes:
+      - registration:/etc/finrecover:ro
+      - private_bridge:/bridge:ro
+      - private_exchange:/run/finrecover-worker
 
   fence:
     profiles: ["qualification"]
@@ -99,6 +116,8 @@ services:
     entrypoint: ["/app/.venv/bin/python", "/app/tests/design/fence_namespace.py"]
 
 volumes:
+  private_bridge: {}
+  private_exchange: {}
   handoff: {}
   trial: {}
   public: {}
