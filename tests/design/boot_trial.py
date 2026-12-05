@@ -8,8 +8,10 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
+from enrolled_drill import scalar
 from fence_namespace import client_env, interrupted_run, restart, until
 from guest_drill import SEALED, integrated
 
@@ -22,6 +24,71 @@ RECORD = Path("/trial/previous-boot")
 ACTIVE = """SELECT count(*) FROM pg_stat_activity
             WHERE application_name='trial_witness'
             AND wait_event='PgSleep' AND backend_xid IS NOT NULL"""
+WAITING = """SELECT count(*) FROM pg_stat_activity
+             WHERE application_name='commit_probe' AND wait_event='SyncRep'
+             AND state='active' AND query='COMMIT;'"""
+
+
+@contextmanager
+def pending_commit(cluster):
+    # Only this disposable writer cluster waits for a nonexistent standby.
+    # Hold the real COMMIT between local WAL flush and client acknowledgement.
+    with (cluster.data / "postgresql.conf").open("a") as config:
+        config.write("\nsynchronous_standby_names = 'absent_standby'\n")
+    cluster.sql("SELECT pg_reload_conf()")
+    until(
+        lambda: cluster.sql("SHOW synchronous_standby_names") == b"absent_standby",
+        time.monotonic() + 15,
+    )
+    with subprocess.Popen(
+        ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-d", cluster.database],
+        env={**client_env(cluster.run), "PGAPPNAME": "commit_probe"},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as peer:
+        try:
+            xid = scalar(
+                peer,
+                "BEGIN; SET LOCAL synchronous_commit=on; "
+                "CREATE TABLE public.edge(id int); INSERT INTO public.edge VALUES (1); "
+                "SELECT txid_current()",
+            ).strip()
+            start = cluster.sql("SELECT pg_current_wal_insert_lsn()")
+            peer.stdin.write(b"COMMIT;\n")
+            peer.stdin.flush()
+            until(lambda: cluster.sql(WAITING) == b"1", time.monotonic() + 15)
+            end = cluster.sql("SELECT pg_current_wal_flush_lsn()")
+            yield dict(xid=str(int(xid)), start=start.decode(), end=end.decode())
+        finally:
+            peer.kill()
+
+
+def confirm_local_commit(run, evidence):
+    # Offline diagnostic only. A local commit cannot authorize success or retry.
+    records = subprocess.check_output(
+        [
+            "pg_waldump",
+            "-p",
+            str(run / "data" / "pg_wal"),
+            "-r",
+            "Transaction",
+            "-n",
+            "2",
+            "-x",
+            evidence["xid"],
+            "-s",
+            evidence["start"],
+            "-e",
+            evidence["end"],
+        ],
+        env=client_env(run),
+        stderr=subprocess.DEVNULL,
+        timeout=10,
+    )
+    if records.count(b"desc: COMMIT ") != 1:
+        raise RuntimeError("Missing unique local commit evidence.")
+    print("FINRECOVER_UNACKNOWLEDGED_LOCAL_COMMIT", flush=True)
 
 
 def account(name):
@@ -60,12 +127,13 @@ def first_boot(machine, boot):
                 )
                 session.stdin.flush()
                 until(lambda: cluster.sql(ACTIVE) == b"1", time.monotonic() + 30)
-                with RECORD.open("x") as stream:
-                    json.dump({"host": host, "epoch": run.name}, stream)
-                os.sync()
-                print("FINRECOVER_ACTIVE_TRANSACTION", flush=True)
-                os.kill(os.getpid(), signal.SIGSTOP)
-                raise RuntimeError("Guest supervisor unexpectedly resumed.")
+                with pending_commit(cluster) as evidence:
+                    with RECORD.open("x") as stream:
+                        json.dump(dict(host=host, epoch=run.name, commit=evidence), stream)
+                    os.sync()
+                    print("FINRECOVER_ACTIVE_TRANSACTION", flush=True)
+                    os.kill(os.getpid(), signal.SIGSTOP)
+                    raise RuntimeError("Guest supervisor unexpectedly resumed.")
             finally:
                 session.kill()
 
@@ -84,11 +152,11 @@ def observe(authority_pid):
         if "State:\tT (stopped)" not in status:
             raise RuntimeError("Interrupted authority resumed.")
         count = subprocess.check_output(
-            ["psql", "-XqAtw", "-d", "postgres", "-c", ACTIVE],
+            ["psql", "-XqAtw", "-d", "postgres", "-c", ACTIVE + ";" + WAITING],
             env=client_env(run),
             timeout=5,
         )
-        if count.strip() != b"1":
+        if count.splitlines() != [b"1", b"1"]:
             raise RuntimeError("Lost the active transaction before power removal.")
         role = subprocess.check_output(
             ["psql", "-XqAtw", "-d", "postgres", "-c", reader],
@@ -97,7 +165,7 @@ def observe(authority_pid):
         )
         if role.strip() != b"verifier":
             raise RuntimeError("Lost the sealed reader before power removal.")
-        print("FINRECOVER_WRITER_STILL_ACTIVE", flush=True)
+        print("FINRECOVER_WRITER_ACTIVE_COMMIT_WAITING", flush=True)
         time.sleep(2)
 
 
@@ -119,8 +187,19 @@ def second_boot(machine, boot):
         except OperationError:
             continue
         raise RuntimeError("Old boot binding survived.")
-    restart(ROOT)
-    restart(SEALED)
+    confirm_local_commit(interrupted_run(ROOT), previous["commit"])
+    for root in (ROOT, SEALED):
+        original = interrupted_run(root)
+        restart(root)
+        # Even a second admission attempt after the restart check must fail.
+        try:
+            with exclusive_epoch(root):
+                raise RuntimeError("Uncertain operation admitted a retry.")
+        except OperationError:
+            if interrupted_run(root) != original:
+                raise
+        if [entry for entry in root.iterdir() if entry.is_dir()] != [original]:
+            raise RuntimeError("Unexpected replacement allocation.")
     print("FINRECOVER_CLOSED_AFTER_REBOOT", flush=True)
 
 
