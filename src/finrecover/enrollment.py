@@ -12,6 +12,7 @@ import struct
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from finrecover.artifact import MAX_ARCHIVE_BYTES, strict_json
@@ -142,7 +143,9 @@ def worker_check(archive, signed, binding, selector, worker):
         raise OperationError("Recovery worker unavailable or interrupted.") from None
 
 
-def _inspect(channel, owner):
+@contextmanager
+def inspected_archive(channel, owner):
+    """Keep the inspected descriptor open only for the caller's bounded operation."""
     packet, fds, flags, _ = socket.recv_fds(channel, MAX_PACKET, 1)
     try:
         require(len(fds) == 1 and not flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC))
@@ -164,7 +167,8 @@ def _inspect(channel, owner):
             require(digest == request["sha256"])
             archive.seek(0)
             check_coverage(archive, request["expected"], Path(tmp), 30)
-            return digest
+            archive.seek(0)
+            yield archive, digest
     finally:
         for fd in fds:
             os.close(fd)
@@ -189,8 +193,8 @@ def inspect_once(service, selector):
                 _peer(channel, host["authority"])
                 require(_enrolled("worker", service, selector)[2] == binding)
                 channel.sendall(binding.encode())
-                digest = _inspect(channel, host["authority"]["uid"])
-                require(_enrolled("worker", service, selector)[2] == binding)
-                channel.sendall(digest.encode())
+                with inspected_archive(channel, host["authority"]["uid"]) as (_, digest):
+                    require(_enrolled("worker", service, selector)[2] == binding)
+                    channel.sendall(digest.encode())
         finally:
             SOCKET.unlink()

@@ -55,6 +55,7 @@ The final command removes only this test project's containers and volumes.
 ```sh
 docker compose -p finrecover-trial -f tests/integration/compose.yaml up --build --abort-on-container-exit --exit-code-from tests
 bash tests/integration/enrollment.sh finrecover-trial
+python3 tests/integration/enrolled_deadline.py finrecover-trial
 bash tests/integration/fence.sh finrecover-trial
 docker compose -p finrecover-trial -f tests/integration/compose.yaml down --volumes --remove-orphans
 ```
@@ -100,6 +101,42 @@ worker acknowledgment nor a matching registration grants database access.
 See [ADR 0008](decisions/0008-host-enrollment.md) for trust assumptions.
 Keep the host closed after reboot until an administrator independently
 revalidates it. A fresh registration cannot clear a previous interrupted run.
+
+## Enrolled drill with an external deadline
+
+This Compose experiment accepts only the signed two-table synthetic fixture.
+Run it once per fresh project after the enrollment trial. Only test code
+performs the restore. The installed CLI still has no recovery grant.
+
+The administrator fixture supplies the boot and account binding. The authority
+checks provenance, allocates a fresh cluster and authenticates the inspection
+worker. The worker checks the archive profile and uses that same read-only
+descriptor for single-transaction restore. A temporary hard link exposes the
+actual Unix socket on a read-only worker mount. PostgreSQL peer authentication
+maps the enrolled OS account to the run-specific restricted loader. The worker
+checks the server peer and must fail to publish an alternate socket link.
+
+A deliberate catalog conflict holds the restore transaction while the authority
+withdraws the link, restores the private socket mode, disables loader login
+and closes admission. The clean case releases the conflict, checks the same
+cluster and hands off to a restricted database reader under the authority OS
+account. That session checks the expected database OID, read-only mode and
+the exact schema and contents of the two signed fixture tables with admission
+closed again. The cluster stops and remains quarantined.
+
+In two more runs the harness suspends the authority during restore or during
+the reader transaction. A separate host timer starts before admission and
+terminates the authority container after 25 seconds regardless of progress.
+The test budgets another 10 seconds to confirm termination. It requires
+retained quarantine, refusal of epoch reuse and explicit denial on ordinary
+restart. A lost result remains uncertain even if a commit was possible.
+
+These test intervals are not a commit deadline. Termination takes time and
+the host timer and container runtime must remain responsive. Only the dedicated
+fixture worker is assumed to control its UID. The test does not exclude a
+compromised peer, cloned host or malicious administrator. The catalog conflict
+coordinates the experiment and cannot authorize arbitrary archives. Keep
+product writes disabled pending deployment-specific isolation under #21.
 
 ## Session eviction trial
 

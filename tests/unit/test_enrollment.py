@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from finrecover import enrollment
-from finrecover.enrollment import _admin_file, _inspect, _validate
+from finrecover.enrollment import _admin_file, _validate, inspected_archive
 from finrecover.process import OperationError
 
 MACHINE = "1" * 32
@@ -106,5 +106,8 @@ def test_inspector_rejects_unbound_descriptors(tmp_path, fault):
             packet += b" " * 100000
         fds = [stream.fileno()] * (2 if fault == "extra_fd" else 1)
         assert socket.send_fds(left, [packet], fds) == len(packet)
-        with pytest.raises(OperationError, match="worker identity"):
-            _inspect(right, os.getuid() + int(fault == "wrong_owner"))
+        with (
+            pytest.raises(OperationError, match="worker identity"),
+            inspected_archive(right, os.getuid() + int(fault == "wrong_owner")),
+        ):
+            pytest.fail("Invalid descriptor admitted")
