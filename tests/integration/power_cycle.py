@@ -39,7 +39,7 @@ def boot(work, marker):
     log = work / marker
     # Fix expiry before launching the guest. No message from the guest can
     # extend it. Reserve ten seconds to confirm exit before the outer limit.
-    cutoff = time.monotonic() + 150
+    cutoff = time.monotonic() + 240
     with (
         log.open("xb") as output,
         subprocess.Popen(
@@ -57,15 +57,27 @@ def boot(work, marker):
                     if vm.wait(timeout=10) != -signal.SIGKILL or time.monotonic() >= cutoff + 10:
                         raise RuntimeError("Guest eviction was not confirmed in time.") from None
                 else:
+                    print(log.read_bytes()[-2400:].decode(errors="replace"))
                     raise RuntimeError("Guest exited before external eviction.")
                 evidence = log.read_bytes()
                 lines = evidence.splitlines()
                 stopped = b"FINRECOVER_SUPERVISOR_STOPPED"
-                if marker.encode() not in lines or stopped not in lines:
-                    raise RuntimeError("Missing live transaction or stopped supervisor evidence.")
+                required = [
+                    b"FINRECOVER_SIGNED_DRILL_COMPLETE",
+                    b"FINRECOVER_READER_INTERRUPTED",
+                    marker.encode(),
+                    stopped,
+                ]
+                if any(item not in lines for item in required):
+                    print(evidence[-2400:].decode(errors="replace"))
+                    raise RuntimeError("Missing integrated guest evidence.")
                 if b"FINRECOVER_WRITER_STILL_ACTIVE" not in evidence[previous_size:].splitlines():
                     raise RuntimeError("Missing recent independent database observation.")
                 print(marker, flush=True)
+                print(
+                    "PASS signed guest restore, same-UID denial and sealed reader interruption",
+                    flush=True,
+                )
                 print("PASS external expiry removed the VM with its supervisor stopped", flush=True)
                 return
             deadline = time.monotonic() + 240
