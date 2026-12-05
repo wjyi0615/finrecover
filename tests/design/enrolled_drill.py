@@ -73,9 +73,13 @@ def worker(root, endpoint):
                     stderr=subprocess.DEVNULL,
                     timeout=60,
                 )
-                if result.returncode and root.name == "restore":
+                if result.returncode and root.name in ("restore", "guard_dead"):
                     sys.exit(72)
                 result.check_returncode()
+                if root.name == "lost_ack":
+                    # Withhold completion even after pg_restore reports success.
+                    assert channel.recv(1) == b""
+                    sys.exit(73)
                 channel.sendall(digest.encode())
 
 
@@ -125,6 +129,17 @@ def session(cluster, role):
                 process.kill()
 
 
+def scalar(holder, sql):
+    holder.stdin.write(sql.encode() + b";\n")
+    holder.stdin.flush()
+    with selectors.DefaultSelector() as ready:
+        ready.register(holder.stdout, selectors.EVENT_READ)
+        assert ready.select(3)
+    line = holder.stdout.readline()
+    assert line
+    return line
+
+
 def restore(root, cluster, channel, archive, signed, binding):
     # Hold a synthetic catalog conflict until the real loader has connected.
     # Publishing a hard link avoids resolving a mutable alias. The worker mount
@@ -157,19 +172,16 @@ def restore(root, cluster, channel, archive, signed, binding):
             # Observe on the already connected bootstrap session so no client
             # resolves a new path during the temporary publication interval.
             def admitted():
-                holder.stdin.write(
-                    (
+                return (
+                    scalar(
+                        holder,
                         "DO $$ BEGIN PERFORM pg_stat_clear_snapshot(); END $$; "
                         f"SELECT count(*) FROM pg_stat_activity WHERE datname='{db}' "
                         f"AND usename='{loader}' AND wait_event_type='Lock' "
-                        "AND backend_xid IS NOT NULL;\n"
-                    ).encode()
+                        "AND backend_xid IS NOT NULL",
+                    )
+                    == b"1\n"
                 )
-                holder.stdin.flush()
-                with selectors.DefaultSelector() as ready:
-                    ready.register(holder.stdout, selectors.EVENT_READ)
-                    assert ready.select(3)
-                return holder.stdout.readline() == b"1\n"
 
             until(admitted, time.monotonic() + 15)
         finally:
@@ -178,6 +190,21 @@ def restore(root, cluster, channel, archive, signed, binding):
         cluster.sql(f"ALTER ROLE {loader} NOLOGIN")
         cluster.sql(f"ALTER DATABASE {db} ALLOW_CONNECTIONS false")
         checkpoint(root, "restore")
+        checkpoint(root, "guard_dead")
+        if root.name == "lost_ack":
+            # Release the synthetic conflict. Observe committed data through
+            # the existing session without reopening admission or retrying.
+            holder.stdin.write(b"ROLLBACK;\n")
+            until(
+                lambda: scalar(holder, "SELECT to_regclass('public.items') IS NOT NULL") == b"t\n",
+                time.monotonic() + 10,
+            )
+            assert scalar(holder, "SELECT array_agg(id) FROM public.items") == b"{1}\n"
+            with selectors.DefaultSelector() as ready:
+                ready.register(channel, selectors.EVENT_READ)
+                assert not ready.select(0)
+            print("PASS committed row visible before acknowledgement", flush=True)
+            checkpoint(root, "lost_ack")
         holder.communicate(b"ROLLBACK;\n", timeout=5)
         assert holder.returncode == 0
         assert channel.recv(65) == signed["archive_sha256"].encode()
@@ -289,7 +316,7 @@ if __name__ == "__main__":
     if (
         not __debug__
         or os.environ.get("FINRECOVER_CLOSED_TRIAL") != "1"
-        or case not in ("complete", "restore", "verify")
+        or case not in ("complete", "restore", "verify", "guard_dead", "lost_ack")
     ):
         raise RuntimeError("Disposable Compose trial required.")
     root = Path("/bridge") / case

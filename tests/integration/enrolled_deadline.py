@@ -1,5 +1,8 @@
 """Host-side deadline for one disposable Compose authority, independent of test progress."""
 
+import multiprocessing
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -9,6 +12,17 @@ from threading import Event
 
 def run(*args, timeout=30):
     return subprocess.check_output(args, timeout=timeout, text=True).strip()
+
+
+def primary(container, cutoff, control):
+    try:
+        control.send_bytes(b"armed")
+        if control.poll(max(0, cutoff - time.monotonic())) and control.recv_bytes() == b"finished":
+            return
+    except (EOFError, OSError):
+        pass  # Loss of the harness also requires termination.
+    run("docker", "kill", "--signal", "KILL", container, timeout=5)
+    sys.exit(75)
 
 
 def fence(container, cutoff, armed):
@@ -23,10 +37,29 @@ def fence(container, cutoff, armed):
             raise RuntimeError("Lost host supervision during the drill.") from error
         if status != "137" or time.monotonic() >= cutoff + 10:
             raise RuntimeError("Could not confirm termination within the trial margin.") from None
-        return "evicted"
-    if status != "0" or time.monotonic() >= cutoff:
+        return "fallback"
+    if status not in ("0", "137") or time.monotonic() >= cutoff:
         raise RuntimeError("Unexpected authority outcome.")
-    return "finished"
+    return "finished" if status == "0" else "primary"
+
+
+def interrupt_guard(guard, case, cutoff):
+    if case == "guard_dead":
+        guard.kill()
+        guard.join(2)
+        if guard.exitcode != -signal.SIGKILL:
+            raise RuntimeError("Guard death was not confirmed.")
+    elif case == "lost_ack":
+        os.kill(guard.pid, signal.SIGSTOP)
+        while time.monotonic() < cutoff:
+            state = os.waitid(os.P_PID, guard.pid, os.WSTOPPED | os.WNOHANG)
+            if state and state.si_code == os.CLD_STOPPED and state.si_status == signal.SIGSTOP:
+                break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("Guard suspension was not confirmed.")
+    if time.monotonic() >= cutoff:
+        raise RuntimeError("Guard fault was too late.")
 
 
 def suspend(authority, root, cutoff):
@@ -54,6 +87,47 @@ def suspend(authority, root, cutoff):
     )
     if time.monotonic() >= cutoff:
         raise RuntimeError("Supervisor suspension was too late.")
+
+
+def supervise(authority, root, case):
+    # The outer observer never waits for the primary or the fault injector.
+    ctx = multiprocessing.get_context("spawn")
+    control, child = ctx.Pipe()
+    cutoff = time.monotonic() + 25
+    guard = ctx.Process(target=primary, args=(authority, cutoff, child))
+    guard.start()
+    child.close()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            armed = Event()
+            observer = pool.submit(fence, authority, cutoff + 10, armed)
+            if not control.poll(3) or control.recv_bytes() != b"armed":
+                raise RuntimeError("Primary guard unavailable.")
+            if not armed.wait(3) or not guard.is_alive() or observer.done():
+                raise RuntimeError("External deadline unavailable.")
+            run("docker", "exec", authority, "touch", root + "/armed", timeout=3)
+            if case != "complete":
+                suspend(authority, root, cutoff)
+                interrupt_guard(guard, case, cutoff)
+            outcome = observer.result(timeout=46)
+            if case in ("guard_dead", "lost_ack"):
+                if outcome != "fallback":
+                    raise RuntimeError("Fallback termination was not confirmed.")
+                return
+            if case == "complete":
+                if outcome != "finished" or time.monotonic() >= cutoff:
+                    raise RuntimeError("Missing or late completion.")
+                control.send_bytes(b"finished")
+            guard.join(5)
+            expected = ("finished", 0) if case == "complete" else ("primary", 75)
+            if (outcome, guard.exitcode) != expected:
+                raise RuntimeError("Independent deadline outcome mismatch.")
+    finally:
+        control.close()
+        if guard.is_alive():
+            guard.kill()
+        guard.join(3)
+        guard.close()
 
 
 def trial(project, case):
@@ -84,20 +158,10 @@ def trial(project, case):
             case,
             timeout=10,
         )
-        cutoff = time.monotonic() + 25
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            # Arm before admission. The deadline task never waits for fault injection.
-            armed = Event()
-            guard = pool.submit(fence, authority, cutoff, armed)
-            if not armed.wait(2) or guard.done():
-                raise RuntimeError("External deadline unavailable.")
-            run("docker", "exec", authority, "touch", root + "/armed", timeout=3)
-            if case != "complete":
-                suspend(authority, root, cutoff)
-            if guard.result(timeout=40) != ("finished" if case == "complete" else "evicted"):
-                raise RuntimeError("Independent deadline outcome mismatch.")
+        supervise(authority, root, case)
         status = run("docker", "wait", worker, timeout=10)
-        if status != ("72" if case == "restore" else "0"):
+        expected = {"restore": "72", "guard_dead": "72", "lost_ack": "73"}
+        if status != expected.get(case, "0"):
             raise RuntimeError("Unexpected worker outcome.")
         if case != "complete":
             run(*compose, "--rm", "drill", "restart", case)
@@ -118,5 +182,5 @@ def trial(project, case):
 
 
 if __name__ == "__main__":
-    for case in ("complete", "restore", "verify"):
+    for case in ("complete", "restore", "verify", "guard_dead", "lost_ack"):
         trial(sys.argv[1], case)
