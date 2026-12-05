@@ -1,5 +1,6 @@
 """Start two fresh emulators on one synthetic disk and require distinct evidence."""
 
+import signal
 import subprocess
 import sys
 import time
@@ -36,6 +37,9 @@ def boot(work, marker):
         "init=/app/tests/design/boot_trial.py finrecover_trial=1",
     ]
     log = work / marker
+    # Fix expiry before launching the guest. No message from the guest can
+    # extend it. Reserve ten seconds to confirm exit before the outer limit.
+    cutoff = time.monotonic() + 150
     with (
         log.open("xb") as output,
         subprocess.Popen(
@@ -43,6 +47,27 @@ def boot(work, marker):
         ) as vm,
     ):
         try:
+            if marker == "FINRECOVER_ACTIVE_TRANSACTION":
+                time.sleep(max(0, cutoff - 10 - time.monotonic()))
+                previous_size = log.stat().st_size
+                try:
+                    vm.wait(timeout=max(0, cutoff - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    vm.kill()
+                    if vm.wait(timeout=10) != -signal.SIGKILL or time.monotonic() >= cutoff + 10:
+                        raise RuntimeError("Guest eviction was not confirmed in time.") from None
+                else:
+                    raise RuntimeError("Guest exited before external eviction.")
+                evidence = log.read_bytes()
+                lines = evidence.splitlines()
+                stopped = b"FINRECOVER_SUPERVISOR_STOPPED"
+                if marker.encode() not in lines or stopped not in lines:
+                    raise RuntimeError("Missing live transaction or stopped supervisor evidence.")
+                if b"FINRECOVER_WRITER_STILL_ACTIVE" not in evidence[previous_size:].splitlines():
+                    raise RuntimeError("Missing recent independent database observation.")
+                print(marker, flush=True)
+                print("PASS external expiry removed the VM with its supervisor stopped", flush=True)
+                return
             deadline = time.monotonic() + 240
             while time.monotonic() < deadline and vm.poll() is None:
                 if marker.encode() in log.read_bytes().splitlines():
