@@ -166,6 +166,41 @@ This separates mount access across containers. It assumes exclusive control
 inside the worker and a trusted runtime. It does not assign a unique host UID,
 exclude a second process inside that container or authorize sharing a project.
 
+## Handoff after the restore client exits
+
+The [guest experiment](https://github.com/wjyi0615/finrecover/issues/47)
+uses separate restore and verification processes. Run the reboot trial below
+to reproduce it. There are no installed recovery commands.
+
+After restore the authority withdraws the loader socket and disables login.
+It opens a restricted repeatable-read, read-only transaction, closes admission
+again and checks that only this reader remains. The restore worker receives
+a reference and exits. The authority retains the original session, epoch,
+route and signed evidence. A later client requests the fixed checks through
+a one-use Unix socket. It cannot provide SQL, credentials or a database path.
+
+The reference selects the service, restore epoch and full snapshot. Its
+digest covers the registration, live target identity and signed receipt,
+including the backup run and archive digest. Both peers check OS credentials.
+Only the dedicated guest requester may redeem the exact reference. Invalid
+requests cannot extend the deadline. Before reading, the authority checks
+policy, quarantine, route identity, admission and the existing reader again.
+It reports verification only after the fixed schema and row checks and
+cluster shutdown. No other process can resume a lost authority.
+
+The guest checks a competing bootstrap write, a wrong requester, altered
+fields, cross-run and duplicate use, a substituted socket, expiry, authority
+death and interruption during verification. After abrupt authority loss the
+database can remain running with admission closed until external removal.
+An absent result is indeterminate. Interrupted allocations must reject reuse
+and ordinary access after reboot and on the cold copy.
+
+This bounded experiment relies on the live authority, trusted guest setup
+and external expiry. It has no durable product history or restart adoption.
+Endpoint checks cannot prove continuous protection against a privileged
+attacker. Track deployment evidence in
+[#46](https://github.com/wjyi0615/finrecover/issues/46).
+
 ## Admission decision for Phase 5.2
 
 Keep product recovery disabled. A passing shared admission test reproduces
@@ -260,7 +295,8 @@ Guest init installs the fixture registration. The authority and worker drop
 capabilities and use distinct accounts. Private mount and PID namespaces hide
 both sockets from a competing client with the same UID. Before each handoff
 that client must fail to reach the published socket. One allocation completes
-the signed restore and restricted reader checks. A second stops its authority
+the signed restore and restricted reader checks. Additional allocations test
+the handoff failures above. The last stops its authority
 inside verification with database admission closed. A separate observer must
 still see the stopped authority and sealed reader during the final sample.
 
