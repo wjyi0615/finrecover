@@ -117,8 +117,15 @@ Dedicated host qualification remains open.
 
 ### 5.2 — Restore
 
-Require A and B. Before exposing writes implement the minimum durable restore
-ID, lifecycle admission and authenticated binding needed by 5.3 and 5.4.
+Develop 5.2–5.4 in disposable synthetic trials while deployment evidence is
+pending. Follow the [experiment boundary](decisions/0009-alpha-admission.md).
+Keep fixture state separate from operator history. Record experimental
+results separately from installed acceptance. Check the wheel excludes
+trial drivers and the installed CLI rejects both recovery commands.
+
+Product activation requires A and B. Before exposing writes implement the
+minimum durable restore ID, lifecycle admission and authenticated binding
+needed by 5.3 and 5.4.
 Reuse artifact streaming, bounded processes and service locks. Recheck policy
 and lease at admission. Pass the verified read-only descriptor to a restricted
 pg_restore with --single-transaction, --exit-on-error, --no-owner and
@@ -141,8 +148,9 @@ time separately. Keep isolation until completion or quarantine.
 
 ### 5.4 — History
 
-Design the schema before 5.2. Land required admission storage early and finish
-queries here. Migrate v1 explicitly with rollback and preservation tests.
+Design the minimal attempt record at the start of 5.2. Land required
+admission storage early and finish queries here. Migrate v1 explicitly
+with rollback and preservation tests.
 Link backup, restore and verify IDs, artifact and safe allocation reference.
 Allow repeated restores without conflating attempts. Distinguish restored,
 verified, failed and uncertain outcomes. Test contention, restart, failed
@@ -152,6 +160,13 @@ raw rows and subprocess diagnostics out of storage. Test JSON and exit codes
 0/1/2 for success, operational failure and invalid usage respectively.
 
 ### 5.5 — Installed workflow
+
+First qualify one deployment under [#46](https://github.com/wjyi0615/finrecover/issues/46).
+Require independent termination by expiry despite host failure, current
+host and producer trust, exclusive worker access, live clone and replay
+protection, and continuous isolation through verification. Review evidence
+under #21 before a separate activation PR. If any condition is uncertain,
+keep both commands unavailable and block 5.5 completion and 5.6.
 
 Ship a runnable synthetic stock ledger example with setup, expected output,
 failure diagnosis and disposal instructions. Use items(id PK, opening_units)
