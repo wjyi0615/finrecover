@@ -197,10 +197,12 @@ reference at handoff, before reading and before confirming verification.
 The authority reports verification only after the fixed schema and row checks and
 cluster shutdown. No other process can resume a lost authority.
 
-The guest checks a competing bootstrap write, a wrong requester, altered
-fields, changed storage after loader exit, cross-run and duplicate use,
-a substituted socket, expiry, authority death and interruption during
-verification. After abrupt authority loss the
+The runner first tests changed storage after loader exit on a separate
+disposable disk. Both that disk and a cold copy must reject reuse on reboot.
+This keeps the extra restore outside the fixed commit observation window.
+The timed guest checks a competing bootstrap write, a wrong requester,
+altered fields, cross-run and duplicate use, a substituted socket, expiry,
+authority death and interruption during verification. After abrupt authority loss the
 database can remain running with admission closed until external removal.
 An absent result is indeterminate. Interrupted allocations must reject reuse
 and ordinary access after reboot and on the cold copy.

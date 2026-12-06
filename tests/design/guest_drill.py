@@ -198,7 +198,7 @@ def drill(case, env, stale=None):
     return authority
 
 
-def integrated(env):
+def prepare_guest(env):
     if os.getpid() != 1 or "finrecover_trial=1" not in Path("/proc/cmdline").read_text().split():
         raise RuntimeError("Disposable guest init required.")
     env = dict(env, FINRECOVER_CLOSED_TRIAL="1")
@@ -211,8 +211,12 @@ def integrated(env):
         check=True,
         timeout=10,
     )
+    return env
+
+
+def integrated(env):
+    env = prepare_guest(env)
     ticket = drill("handoff", env)
-    drill("changed_attempt", env)
     drill("expired", env)
     drill("substituted", env)
     drill("lost_owner", env)
