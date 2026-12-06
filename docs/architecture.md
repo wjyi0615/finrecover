@@ -73,6 +73,26 @@ Ansible/Terraform execution and Prometheus integration are future consumers of
 explicit operation policies, not reasons to add a generic framework today.
 No measured reliability or performance advantage is claimed.
 
+## Recovery development
+
+Use one implementation for each step that can run without granting access.
+Put reusable logic in `src/finrecover` when the disposable workflow needs it.
+Keep synthetic enrollment, fault injection and the restore driver in tests
+under [ADR 0009](decisions/0009-alpha-admission.md).
+
+* **Restore.** Reuse the open artifact, signed evidence and exclusive epoch.
+  Bind the attempt to that evidence and live target before handing the file
+  to the loader. The same snapshot can have multiple distinct attempts.
+* **Verify.** Keep the sealed reader. Reuse the schema and digest conventions
+  in `observations.py` to compare independently read data with signed
+  expectations. Keep fixed fixture answers as independent test assertions.
+* **History.** Preserve backup rows. Record pending verification separately
+  from a verified match. An uncertain commit stays indeterminate even when
+  a later query finds data. A stored ID never grants access or resumes a run.
+
+Extend the existing drill for each missing outcome. Retain regression tests
+and repeat site-dependent checks on the candidate deployment.
+
 ## Recovery infrastructure boundary (Phase 3.3)
 
 The existing artifact reader ends at an open, verified file descriptor. The

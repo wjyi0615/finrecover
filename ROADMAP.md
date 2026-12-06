@@ -32,20 +32,30 @@ cover A1 and A2. A3 adds [producer receipts](docs/backup.md#issue-a-signed-produ
 [B2 experiments](docs/recovery.md#session-eviction-trial) test loss of live sessions.
 [Administrator enrollment](docs/recovery.md#administrator-enrollment-and-worker-separation)
 separates archive inspection from PostgreSQL bootstrap in the closed trial.
-[Independent enrollment and resource fencing](https://github.com/wjyi0615/finrecover/issues/21)
-remain prerequisites under #7. Phase 5.2 stays blocked. The
-[Phase 5.1 review](docs/decisions/0009-alpha-admission.md) narrows qualification
-to one disposable Linux VM per attempt and lists the outstanding evidence.
+
+**Development can proceed in disposable tests.** While 5.1-B stays open,
+develop 5.2–5.4 with synthetic data on a development machine and in Linux CI.
+Build [shared recovery logic](docs/architecture.md#recovery-development)
+once and exercise it through the existing sealed handoff. Start by recording
+which restore attempt produced the result and whether its outcome is known.
+Keep experimental entry points outside the installed package.
+
+**Product recovery stays disabled.** Before enabling either command, review
+[deployment evidence](https://github.com/wjyi0615/finrecover/issues/46) under
+[#21](https://github.com/wjyi0615/finrecover/issues/21) and
+[ADR 0009](docs/decisions/0009-alpha-admission.md). Without a qualified site,
+5.5 cannot complete and Alpha remains blocked. Assess candidate sites in
+parallel, starting with independent termination during host failure.
 
 | Phase | Independently reviewable outcome |
 | --- | --- |
 | 5.0 | Scope, trust review and acceptance contract in [#12](https://github.com/wjyi0615/finrecover/issues/12) |
 | 5.1-A | Trusted capture, starting with [profile qualification](https://github.com/wjyi0615/finrecover/issues/13), then consistent observations and signed receipts |
 | 5.1-B | One dedicated Linux environment, authenticated allocation and failure isolation |
-| 5.2 | Restricted restore into an approved allocation and sealed result |
-| 5.3 | Independent comparison of that exact result with backup-time evidence |
-| 5.4 | Durable operation linkage, safe history queries and interruption handling |
-| 5.5 | Reproducible application exercise, negative tests and operator documentation |
+| 5.2 | Exercise restricted restore, seal the result and identify the attempt |
+| 5.3 | Independently compare that sealed result with backup-time evidence |
+| 5.4 | Link attempts in SQLite and test interruption and history compatibility |
+| 5.5 | Qualify one site, review activation separately, then demonstrate the installed workflow, failures and disposal there |
 | 5.6 | Alpha candidate review and release preparation only |
 
 Use [#7](https://github.com/wjyi0615/finrecover/issues/7) as the recovery parent.

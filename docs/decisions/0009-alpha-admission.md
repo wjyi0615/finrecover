@@ -2,11 +2,24 @@
 
 ## Decision
 
-Keep Phase 5.1-B open and Phase 5.2 blocked under
+Revised in [#49](https://github.com/wjyi0615/finrecover/issues/49). The earlier
+decision to wait for a deployment before starting 5.2 delayed work that can
+be tested safely in disposable guests. Allow experimental 5.2–5.4 development
+while keeping product recovery disabled. Track unfinished Phase 5.1-B work under
 [#21](https://github.com/wjyi0615/finrecover/issues/21) and
 [#7](https://github.com/wjyi0615/finrecover/issues/7). No deployment is
 currently approved for product recovery. Backup and listing are unchanged.
 ADRs 0004, 0006 and 0008 still apply.
+
+Reuse the sealed guest and signed synthetic fixtures. Share package code
+with the guest for tasks such as tracking attempts and comparing results.
+That code must never grant access or initiate a restore. Keep trial enrollment,
+restore execution and command drivers in the test tree, outside the wheel.
+Do not accept operator targets, real backups or production credentials in
+these trials. No flag, configuration, environment variable or history row
+may unlock recovery. Check the installed CLI remains closed during development.
+Neither local nor CI success proves independent enforcement at a site.
+Repeat the relevant trials on the candidate site before activation.
 
 Qualify one Alpha configuration. An administrator operates a dedicated Linux
 recovery host with one disposable, networkless Linux VM per attempt. Use the
@@ -60,11 +73,15 @@ No cloud SDK or platform-specific restore implementation is required.
    Reject competing writes, substitution, stale IDs and authority loss before,
    between and during reads. Require quarantine on interruption.
 
-Start with the deployment and expiry decision. Record who can stop the
-resource if the external host stalls and how stale access is prevented. If
-there is no independent enforcement or equivalent fail-closed mechanism,
-stop there. Repeating the same guest tests cannot close this gap.
+For site qualification, start with the deployment and expiry decision.
+Record who can stop the resource if the external host stalls and how stale
+access is prevented. Stop site qualification if independent enforcement
+or an equivalent fail-closed mechanism is missing. Repeating the same
+guest tests cannot close this gap.
 Track site evidence separately in [#46](https://github.com/wjyi0615/finrecover/issues/46).
+Review all three conditions and ADR 0004 before a separate change enables
+either command for that enrolled environment. Recheck live authorization
+on every attempt. Phase 5.5 then requires the installed workflow there.
 
 For the later durable handoff, reserve one restore ID per attempt before
 writes. Bind it to the authenticated allocation and evidence above. Keep

@@ -203,6 +203,11 @@ attacker. Track deployment evidence in
 
 ## Admission decision for Phase 5.2
 
+The [revised decision](decisions/0009-alpha-admission.md) allows work on
+restore, verification and history in disposable synthetic trials. Reuse the
+sealed handoff above. The deployment checks below still apply before either
+installed command can run. Track them in #46 through Phase 5.5.
+
 Keep product recovery disabled. A passing shared admission test reproduces
 two unsafe conditions in a disposable fixture. It must never grant access.
 
