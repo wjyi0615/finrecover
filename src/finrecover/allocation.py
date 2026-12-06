@@ -34,6 +34,14 @@ def identity(path, kind):
     return info.st_dev, info.st_ino
 
 
+def _sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 @contextmanager
 def exclusive_epoch(root):
     """Serialize the local authority. Never adopt an old cluster, even after a crash."""
@@ -50,11 +58,7 @@ def exclusive_epoch(root):
     try:
         require(os.write(fd, run.name.encode()) == len(run.name))
         os.fsync(fd)
-        directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        _sync_directory(root)
         run.mkdir(mode=0o700)
         (run / "QUARANTINED").touch(mode=0o600, exist_ok=False)
         yield run
@@ -63,6 +67,69 @@ def exclusive_epoch(root):
         marker.unlink()
     finally:
         os.close(fd)
+
+
+def _match_private(path, expected):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+        require(info.st_uid == os.getuid() and not info.st_mode & 0o077)
+        require(stream.read(len(expected) + 1) == expected)
+        require(os.path.samestat(info, path.lstat()))
+
+
+def _attempt_reference(run, target, binding, signed):
+    # Inputs come from allocate(), authority_check() and authenticated_copy().
+    # Only the live authority holds the original evidence and the sealed reader.
+    check_directory_chain(run.parent.parent)
+    identity(run.parent, stat.S_ISDIR)
+    identity(run, stat.S_ISDIR)
+    _match_private(run.parent / "active", run.name.encode())
+    _match_private(run / "QUARANTINED", b"")
+    require(re.fullmatch("[a-f0-9]{32}", run.name))
+    require(target["database_name"] == "drill_" + run.name)
+    require(target["loader"] == "loader_" + run.name)
+    require(re.fullmatch("[a-z][a-z0-9_-]{0,62}", signed["service"]))
+    for digest in (binding, signed["snapshot_id"], signed["archive_sha256"]):
+        require(re.fullmatch("[a-f0-9]{64}", digest))
+    evidence = json.dumps([run.name, binding, target, signed], sort_keys=True).encode()
+    return json.dumps(
+        dict(
+            service=signed["service"],
+            restore_id=run.name,
+            snapshot_id=signed["snapshot_id"],
+            binding=hashlib.sha256(evidence).hexdigest(),
+        ),
+        sort_keys=True,
+    ).encode()
+
+
+def reserve_attempt(run, target, binding, signed):
+    """Record intent once in the private epoch before opening loader access."""
+    try:
+        ticket = _attempt_reference(run, target, binding, signed)
+        fd = os.open(run / "attempt.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(ticket)
+            stream.flush()
+            os.fsync(fd)
+        # Persist the record, epoch and possibly newly created runs directory.
+        for directory in (run, run.parent, run.parent.parent.resolve(strict=True)):
+            _sync_directory(directory)
+        return ticket
+    except OSError:
+        # Leave partial state and the active marker for quarantine.
+        raise OperationError("Cannot reserve restore attempt. Keep it quarantined.") from None
+
+
+def check_attempt(ticket, run, target, binding, signed):
+    """Compare with the original live reference. Never adopt a saved attempt."""
+    try:
+        require(ticket == _attempt_reference(run, target, binding, signed))
+        _match_private(run / "attempt.json", ticket)
+    except OSError:
+        raise OperationError("Cannot confirm restore attempt. Keep it quarantined.") from None
 
 
 class ClosedCluster:

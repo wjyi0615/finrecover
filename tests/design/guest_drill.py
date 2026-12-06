@@ -132,10 +132,13 @@ def drill(case, env, stale=None):
     until(lambda: root.is_dir() and (EXCHANGE / case).is_socket(), time.monotonic() + 25)
     (root / "armed").touch(exist_ok=False)
     until((root / "published").exists, time.monotonic() + 30)
+    # The worker is still waiting for the archive descriptor at this point.
+    epoch = (root / "epoch").read_text()
+    reserved = (root / "runs" / epoch / "attempt.json").read_bytes()
     challenge(root, env)
     (root / "denied").touch(exist_ok=False)
     ticket, _ = worker.communicate(timeout=65)
-    if worker.returncode != 0 or json.loads(ticket)["restore_id"] != (root / "epoch").read_text():
+    if worker.returncode != 0 or ticket != reserved or json.loads(ticket)["restore_id"] != epoch:
         raise RuntimeError("Guest loader failed to return its sealed reference.")
     # The restore process and its descriptors are gone before any request.
     if case == "expired":
@@ -144,6 +147,15 @@ def drill(case, env, stale=None):
         expect(case, ticket, 76, env)
         return
     reject_writer(root, env)
+    if case == "changed_attempt":
+        # Simulate storage corruption after the loader exits. The requester
+        # still presents the correct original reference over the same route.
+        changed = dict(json.loads(ticket), binding="0" * 64)
+        (root / "runs" / epoch / "attempt.json").write_text(json.dumps(changed, sort_keys=True))
+        expect(case, ticket, 77, env)
+        if authority.wait(timeout=30) != 79:
+            raise RuntimeError("Changed reservation did not stop verification.")
+        return
     if case == "substituted":
         # Republish an inert socket at the withdrawn path. A valid request
         # must still fail without the reader accepting a replacement route.
@@ -200,6 +212,7 @@ def integrated(env):
         timeout=10,
     )
     ticket = drill("handoff", env)
+    drill("changed_attempt", env)
     drill("expired", env)
     drill("substituted", env)
     drill("lost_owner", env)

@@ -18,10 +18,11 @@ from pathlib import Path
 import guest_handoff
 from fence_namespace import restart, until
 
-from finrecover.allocation import ClosedCluster, exclusive_epoch
+from finrecover.allocation import ClosedCluster, check_attempt, exclusive_epoch, reserve_attempt
 from finrecover.backup import tool_environment
 from finrecover.enrollment import SOCKET, _enrolled, _peer, authority_check, inspected_archive
 from finrecover.issuance import authenticated_copy
+from finrecover.process import OperationError
 
 SERVICE = "example-postgres"
 
@@ -386,6 +387,9 @@ def authority(root, endpoint, clients):
             source = signed["source"]["system_id"]
             with ClosedCluster(run, 120).started() as cluster:
                 target = cluster.allocate(source)
+                ticket = reserve_attempt(run, target, binding, signed)
+                check_attempt(ticket, run, target, authority_check(SERVICE, "trial")[2], signed)
+                cluster.remaining()
                 configure_peers(cluster)
                 if root.name == "shared":
                     expose_without_conflict(root, cluster)
@@ -406,13 +410,16 @@ def authority(root, endpoint, clients):
                     with sealed_reader(cluster) as reader:
                         if root.name in guest_handoff.CASES:
                             check_seal(root, cluster, reader, target, binding)
-                            ticket = guest_handoff.reference(
-                                SERVICE, cluster, target, binding, signed
-                            )
+                            check_attempt(ticket, run, target, binding, signed)
                             requester = clients.enter_context(
                                 guest_handoff.verifier_request(root, cluster, channel, ticket)
                             )
                             check_seal(root, cluster, reader, target, binding)
+                            try:
+                                check_attempt(ticket, run, target, binding, signed)
+                            except OperationError:
+                                sys.exit(79)  # Refuse the request before reading restored rows.
+                            cluster.remaining()
                         verify(root, reader, target)
                 assert cluster.live(source) == (target["system_id"], target["started"])
                 assert authority_check(SERVICE, "trial")[2] == binding
@@ -420,6 +427,8 @@ def authority(root, endpoint, clients):
             cluster.remaining()
             assert authority_check(SERVICE, "trial")[2] == binding
             assert (run.parent / "active").read_text() == run.name
+            check_attempt(ticket, run, target, binding, signed)
+            cluster.remaining()
             requester.sendall(b"verified")
     print("PASS synthetic signed drill, closed reader handoff and stopped allocation", flush=True)
 

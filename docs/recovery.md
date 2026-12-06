@@ -172,6 +172,13 @@ The [guest experiment](https://github.com/wjyi0615/finrecover/issues/47)
 uses separate restore and verification processes. Run the reboot trial below
 to reproduce it. There are no installed recovery commands.
 
+Before granting loader login, the authority reserves the allocation epoch
+as the restore ID. It creates a private `attempt.json` exactly once and
+syncs the reference and directory entries. Duplicate or failed persistence
+stops admission and leaves quarantine in place. The record describes intent
+only. It cannot establish whether PostgreSQL committed, resume a lost
+session or replace the live authority. It lives on the disposable disk.
+
 After restore the authority withdraws the loader socket and disables login.
 It opens a restricted repeatable-read, read-only transaction, closes admission
 again and checks that only this reader remains. The restore worker receives
@@ -180,17 +187,20 @@ route and signed evidence. A later client requests the fixed checks through
 a one-use Unix socket. It cannot provide SQL, credentials or a database path.
 
 The reference selects the service, restore epoch and full snapshot. Its
-digest covers the registration, live target identity and signed receipt,
+digest covers the epoch, registration, live target identity and signed receipt,
 including the backup run and archive digest. Both peers check OS credentials.
 Only the dedicated guest requester may redeem the exact reference. Invalid
 requests cannot extend the deadline. Before reading, the authority checks
 policy, quarantine, route identity, admission and the existing reader again.
-It reports verification only after the fixed schema and row checks and
+The saved record and current evidence must match the original in-memory
+reference at handoff, before reading and before confirming verification.
+The authority reports verification only after the fixed schema and row checks and
 cluster shutdown. No other process can resume a lost authority.
 
 The guest checks a competing bootstrap write, a wrong requester, altered
-fields, cross-run and duplicate use, a substituted socket, expiry, authority
-death and interruption during verification. After abrupt authority loss the
+fields, changed storage after loader exit, cross-run and duplicate use,
+a substituted socket, expiry, authority death and interruption during
+verification. After abrupt authority loss the
 database can remain running with admission closed until external removal.
 An absent result is indeterminate. Interrupted allocations must reject reuse
 and ordinary access after reboot and on the cold copy.

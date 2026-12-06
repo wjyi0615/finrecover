@@ -189,10 +189,15 @@ def second_boot(machine, boot):
         raise RuntimeError("Old boot binding survived.")
     confirm_local_commit(interrupted_run(ROOT), previous["commit"])
     interrupted = [
-        Path("/bridge") / case / "runs" for case in ("expired", "lost_owner", "substituted")
+        Path("/bridge") / case / "runs"
+        for case in ("expired", "lost_owner", "substituted", "changed_attempt")
     ]
     for root in (ROOT, SEALED, *interrupted):
         original = interrupted_run(root)
+        if root != ROOT:
+            attempt = json.loads((original / "attempt.json").read_bytes())
+            if attempt["restore_id"] != original.name:
+                raise RuntimeError("Interrupted restore identity changed across reboot.")
         restart(root)
         # Even a second admission attempt after the restart check must fail.
         try:

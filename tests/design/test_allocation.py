@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from finrecover.allocation import ClosedCluster, exclusive_epoch
+from finrecover.allocation import ClosedCluster, exclusive_epoch, reserve_attempt
 from finrecover.process import OperationError
 
 pytestmark = [
@@ -89,6 +89,31 @@ def test_source_collision_stops_before_provisioning(epoch):
         with pytest.raises(OperationError):
             cluster.allocate(system)
         assert cluster.sql("SELECT count(*) FROM pg_database WHERE datname LIKE 'drill_%'") == b"0"
+
+
+def test_reservation_failure_leaves_real_loader_closed():
+    signed = {"service": "ledger", "snapshot_id": "a" * 64, "archive_sha256": "b" * 64}
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        root = Path(tmp)
+        with pytest.raises(OperationError, match="Cannot reserve"), exclusive_epoch(root) as run:
+            with ClosedCluster(run, 60).started() as cluster:
+                target = cluster.allocate("123")
+                (run / "attempt.json").symlink_to(run / "unexpected")
+                try:
+                    reserve_attempt(run, target, "c" * 64, signed)
+                finally:
+                    assert not (run / "unexpected").exists()
+                    denied(cluster, cluster.loader, cluster.database)
+                    assert (
+                        cluster.sql(
+                            "SELECT NOT datallowconn AND NOT rolcanlogin "
+                            "FROM pg_database, pg_roles "
+                            f"WHERE datname='{cluster.database}' AND rolname='{cluster.loader}'"
+                        )
+                        == b"t"
+                    )
+        assert (root / "active").read_text() == run.name
+        assert cluster.server.poll() is not None
 
 
 def test_populated_and_unknown_catalog(epoch):
