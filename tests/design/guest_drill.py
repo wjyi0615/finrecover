@@ -1,9 +1,11 @@
 """Run the existing signed drill inside the disposable networkless guest."""
 
+import json
 import os
 import pwd
 import re
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -76,7 +78,41 @@ def challenge(root, env):
         raise RuntimeError("Guest outsider denial missing.")
 
 
-def drill(case, env):
+def check_command(case, user="frreader"):
+    return [*restricted(user), sys.executable, DRILL, "check", case]
+
+
+def expect(case, ticket, code, env, user="frreader"):
+    result = subprocess.run(check_command(case, user), input=ticket, env=env, timeout=12)
+    if result.returncode != code:
+        raise RuntimeError("Unexpected verification admission outcome.")
+
+
+def reject_writer(root, env):
+    epoch = (root / "epoch").read_text()
+    if not re.fullmatch("[0-9a-f]{32}", epoch):
+        raise RuntimeError("Invalid guest epoch.")
+    # Even the bootstrap peer on the private route cannot open the target.
+    result = subprocess.run(
+        [
+            *restricted("postgres"),
+            "psql",
+            "-Xw",
+            "-d",
+            f"host={root}/runs/{epoch}/s dbname=drill_{epoch} "
+            "requirepeer=postgres connect_timeout=2",
+            "-c",
+            "BEGIN; CREATE TABLE public.intruder(id int); ROLLBACK",
+        ],
+        env=env,
+        capture_output=True,
+        timeout=8,
+    )
+    if result.returncode != 2 or b"not currently accepting connections" not in result.stderr:
+        raise RuntimeError("Closed database did not explicitly reject a writer.")
+
+
+def drill(case, env, stale=None):
     root = Path("/bridge") / case
     worker = subprocess.Popen(
         [
@@ -87,6 +123,7 @@ def drill(case, env):
             case,
         ],
         env=env,
+        stdout=subprocess.PIPE,
     )
     authority = subprocess.Popen(
         [*restricted("postgres"), sys.executable, DRILL, "authority", case],
@@ -97,16 +134,54 @@ def drill(case, env):
     until((root / "published").exists, time.monotonic() + 30)
     challenge(root, env)
     (root / "denied").touch(exist_ok=False)
-    if worker.wait(timeout=65) != 0:
-        raise RuntimeError("Guest loader failed.")
-    if case == "private":
+    ticket, _ = worker.communicate(timeout=65)
+    if worker.returncode != 0 or json.loads(ticket)["restore_id"] != (root / "epoch").read_text():
+        raise RuntimeError("Guest loader failed to return its sealed reference.")
+    # The restore process and its descriptors are gone before any request.
+    if case == "expired":
+        if authority.wait(timeout=30) != 74:
+            raise RuntimeError("Missing handoff expiry.")
+        expect(case, ticket, 76, env)
+        return
+    reject_writer(root, env)
+    if case == "substituted":
+        # Republish an inert socket at the withdrawn path. A valid request
+        # must still fail without the reader accepting a replacement route.
+        with socket.socket(socket.AF_UNIX) as substitute:
+            substitute.bind(str(root / ".s.PGSQL.5432"))
+            expect(case, ticket, 77, env)
+            if authority.wait(timeout=30) != 78:
+                raise RuntimeError("Missing route substitution rejection.")
+        return
+    if case == "lost_owner":
+        authority.kill()
+        if authority.wait(timeout=5) != -signal.SIGKILL:
+            raise RuntimeError("Missing authority death.")
+        expect(case, ticket, 76, env)
+        reject_writer(root, env)
+        return
+    if case == "handoff":
+        expect(case, ticket, 75, env, "frworker")
+        for field in ("service", "restore_id", "snapshot_id", "binding"):
+            altered = json.loads(ticket)
+            altered[field] = "x" * len(altered[field])
+            expect(case, json.dumps(altered, sort_keys=True).encode(), 75, env)
+        reject_writer(root, env)
+        expect(case, ticket, 0, env)
         if authority.wait(timeout=45) != 0:
             raise RuntimeError("Guest verification failed.")
+        expect(case, ticket, 76, env)
         print("FINRECOVER_SIGNED_DRILL_COMPLETE", flush=True)
-        return None
+        return ticket
+    expect(case, stale, 75, env)
+    requester = subprocess.Popen(check_command(case), env=env, stdin=subprocess.PIPE)
+    requester.stdin.write(ticket)
+    requester.stdin.close()
     state = os.waitid(os.P_PID, authority.pid, os.WSTOPPED | os.WEXITED | os.WNOWAIT)
     if state.si_code != os.CLD_STOPPED or state.si_status != signal.SIGSTOP:
         raise RuntimeError("Guest reader interruption missing.")
+    if requester.poll() is not None:
+        raise RuntimeError("Interrupted verification returned early.")
     print("FINRECOVER_READER_INTERRUPTED", flush=True)
     return authority
 
@@ -124,5 +199,9 @@ def integrated(env):
         check=True,
         timeout=10,
     )
-    drill("private", env)
-    return drill("sealed", env)
+    ticket = drill("handoff", env)
+    drill("expired", env)
+    drill("substituted", env)
+    drill("lost_owner", env)
+    print("FINRECOVER_HANDOFF_GUARDS", flush=True)
+    return drill("sealed", env, ticket)

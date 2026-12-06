@@ -12,9 +12,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+import guest_handoff
 from fence_namespace import restart, until
 
 from finrecover.allocation import ClosedCluster, exclusive_epoch
@@ -82,6 +83,10 @@ def worker(root, endpoint):
                     assert channel.recv(1) == b""
                     sys.exit(73)
                 channel.sendall(digest.encode())
+                if root.name in guest_handoff.CASES:
+                    ticket = channel.recv(guest_handoff.LIMIT + 1)
+                    assert 0 < len(ticket) <= guest_handoff.LIMIT
+                    sys.stdout.buffer.write(ticket)
 
 
 def configure_peers(cluster):
@@ -240,7 +245,8 @@ def restore(root, cluster, channel, archive, signed, binding):
         assert channel.recv(65) == signed["archive_sha256"].encode()
 
 
-def verify(root, cluster, target):
+@contextmanager
+def sealed_reader(cluster):
     db = cluster.database
     cluster.sql(f"ALTER DATABASE {db} CONNECTION LIMIT 1")
     cluster.sql(f"ALTER DATABASE {db} ALLOW_CONNECTIONS true")
@@ -266,28 +272,56 @@ def verify(root, cluster, target):
         assert (
             cluster.sql(f"SELECT usename FROM pg_stat_activity WHERE datname='{db}'") == b"verifier"
         )
-        checkpoint(root, "verify")
-        if root.name == "sealed":
-            os.kill(os.getpid(), signal.SIGSTOP)
-            raise RuntimeError("Interrupted reader must never resume.")
-        output, _ = reader.communicate(
-            b"""
-            SET LOCAL search_path=pg_catalog;
-            SELECT oid FROM pg_database WHERE datname=current_database() AND NOT datallowconn;
-            SHOW transaction_read_only;
-            SELECT c.relname,a.attname,a.atttypid::regtype,a.attnotnull,k.conname,
-                   pg_get_constraintdef(k.oid)
-            FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid
-            LEFT JOIN pg_constraint k ON k.conrelid=c.oid
-            WHERE c.relnamespace='public'::regnamespace AND c.relkind='r'
-              AND a.attnum>0 AND NOT a.attisdropped ORDER BY c.relname;
-            SELECT id FROM public.items ORDER BY id;
-            SELECT count(*) FROM public.empty;
-            COMMIT;
-        """,
-            timeout=10,
+        yield reader
+
+
+def check_seal(root, cluster, reader, target, binding):
+    cluster.remaining()
+    assert authority_check(SERVICE, "trial")[2] == binding
+    assert (cluster.run.parent / "active").read_text() == cluster.run.name
+    assert (cluster.run / "QUARANTINED").is_file()
+    if os.path.lexists(root / cluster.endpoint.name):
+        sys.exit(78)  # The withdrawn route reappeared. Quarantine the allocation.
+    assert cluster.server.poll() is None and cluster.route() == target["route"]
+    assert scalar(reader, "SHOW transaction_read_only") == b"on\n"
+    assert scalar(reader, "SELECT current_user") == b"verifier\n"
+    assert (
+        cluster.sql(
+            f"SELECT a.pid FROM pg_stat_activity a JOIN pg_database d ON d.oid=a.datid "
+            f"WHERE d.oid={target['database_oid']} AND d.datname='{cluster.database}' "
+            "AND NOT d.datallowconn AND a.usename='verifier' AND a.state='idle in transaction' "
+            "AND NOT EXISTS (SELECT FROM pg_roles WHERE rolcanlogin AND rolname IN "
+            f"('verifier','{cluster.loader}')) "
+            "AND (SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' "
+            "AND pid<>pg_backend_pid())=1"
         )
-        assert reader.returncode == 0
+        == scalar(reader, "SELECT pg_backend_pid()").strip()
+    )
+
+
+def verify(root, reader, target):
+    checkpoint(root, "verify")
+    if root.name == "sealed":
+        os.kill(os.getpid(), signal.SIGSTOP)
+        raise RuntimeError("Interrupted reader must never resume.")
+    output, _ = reader.communicate(
+        b"""
+        SET LOCAL search_path=pg_catalog;
+        SELECT oid FROM pg_database WHERE datname=current_database() AND NOT datallowconn;
+        SHOW transaction_read_only;
+        SELECT c.relname,a.attname,a.atttypid::regtype,a.attnotnull,k.conname,
+               pg_get_constraintdef(k.oid)
+        FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid
+        LEFT JOIN pg_constraint k ON k.conrelid=c.oid
+        WHERE c.relnamespace='public'::regnamespace AND c.relkind='r'
+          AND a.attnum>0 AND NOT a.attisdropped ORDER BY c.relname;
+        SELECT id FROM public.items ORDER BY id;
+        SELECT count(*) FROM public.empty;
+        COMMIT;
+    """,
+        timeout=10,
+    )
+    assert reader.returncode == 0
     assert output.decode().splitlines() == [
         str(target["database_oid"]),
         "on",
@@ -332,7 +366,8 @@ def expose_without_conflict(root, cluster):
     checkpoint(root, "shared")
 
 
-def authority(root, endpoint):
+def authority(root, endpoint, clients):
+    requester = None
     host, policy, binding = authority_check(SERVICE, "trial")
     incoming = Path("/handoff")
     root.mkdir(mode=0o755)
@@ -360,13 +395,32 @@ def authority(root, endpoint):
                     channel.connect(str(endpoint))
                     _peer(channel, host["worker"])
                     assert channel.recv(65) == binding.encode()
-                    load = private_restore if root.name in ("private", "sealed") else restore
+                    load = (
+                        private_restore
+                        if root.name == "private" or root.name in guest_handoff.CASES
+                        else restore
+                    )
                     load(root, cluster, channel, archive, signed, binding)
+                    assert cluster.live(source) == (target["system_id"], target["started"])
+                    assert authority_check(SERVICE, "trial")[2] == binding
+                    with sealed_reader(cluster) as reader:
+                        if root.name in guest_handoff.CASES:
+                            check_seal(root, cluster, reader, target, binding)
+                            ticket = guest_handoff.reference(
+                                SERVICE, cluster, target, binding, signed
+                            )
+                            requester = clients.enter_context(
+                                guest_handoff.verifier_request(root, cluster, channel, ticket)
+                            )
+                            check_seal(root, cluster, reader, target, binding)
+                        verify(root, reader, target)
                 assert cluster.live(source) == (target["system_id"], target["started"])
                 assert authority_check(SERVICE, "trial")[2] == binding
-                verify(root, cluster, target)
-                assert cluster.live(source) == (target["system_id"], target["started"])
-                assert authority_check(SERVICE, "trial")[2] == binding
+        if requester is not None:
+            cluster.remaining()
+            assert authority_check(SERVICE, "trial")[2] == binding
+            assert (run.parent / "active").read_text() == run.name
+            requester.sendall(b"verified")
     print("PASS synthetic signed drill, closed reader handoff and stopped allocation", flush=True)
 
 
@@ -384,7 +438,7 @@ if __name__ == "__main__":
             "lost_ack",
             "shared",
             "private",
-            "sealed",
+            *guest_handoff.CASES,
         )
     ):
         raise RuntimeError("Disposable Linux trial required.")
@@ -393,7 +447,10 @@ if __name__ == "__main__":
     if action == "worker":
         worker(root, endpoint)
     elif action == "authority":
-        authority(root, endpoint)
+        with ExitStack() as clients:
+            authority(root, endpoint, clients)
+    elif action == "check" and case in guest_handoff.CASES:
+        guest_handoff.request(root)
     elif action == "restart":
         restart(root / "runs")
     else:

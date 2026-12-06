@@ -188,7 +188,10 @@ def second_boot(machine, boot):
             continue
         raise RuntimeError("Old boot binding survived.")
     confirm_local_commit(interrupted_run(ROOT), previous["commit"])
-    for root in (ROOT, SEALED):
+    interrupted = [
+        Path("/bridge") / case / "runs" for case in ("expired", "lost_owner", "substituted")
+    ]
+    for root in (ROOT, SEALED, *interrupted):
         original = interrupted_run(root)
         restart(root)
         # Even a second admission attempt after the restart check must fail.

@@ -106,6 +106,7 @@ def boot(work, marker, disk="disk"):
                 stopped = b"FINRECOVER_SUPERVISOR_STOPPED"
                 required = [
                     b"FINRECOVER_SIGNED_DRILL_COMPLETE",
+                    b"FINRECOVER_HANDOFF_GUARDS",
                     b"FINRECOVER_READER_INTERRUPTED",
                     marker.encode(),
                     stopped,
@@ -114,6 +115,10 @@ def boot(work, marker, disk="disk"):
                     print(evidence[-2400:].decode(errors="replace"))
                     raise RuntimeError("Missing integrated guest evidence.")
                 print(marker, flush=True)
+                print(
+                    "PASS separate verifier, writer denial, replay, expiry and authority loss",
+                    flush=True,
+                )
                 print(
                     "PASS signed guest restore, same-UID denial and sealed reader interruption",
                     flush=True,
