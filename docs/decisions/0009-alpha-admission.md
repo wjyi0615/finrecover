@@ -11,8 +11,10 @@ while keeping product recovery disabled. Track unfinished Phase 5.1-B work under
 currently approved for product recovery. Backup and listing are unchanged.
 ADRs 0004, 0006 and 0008 still apply.
 
-Reuse the sealed guest and signed synthetic fixtures. Keep trial enrollment,
-write execution and command drivers in the test tree, outside the wheel.
+Reuse the sealed guest and signed synthetic fixtures. Share package code
+with the guest for tasks such as tracking attempts and comparing results.
+That code must never grant access or initiate a restore. Keep trial enrollment,
+restore execution and command drivers in the test tree, outside the wheel.
 Do not accept operator targets, real backups or production credentials in
 these trials. No flag, configuration, environment variable or history row
 may unlock recovery. Check the installed CLI remains closed during development.
