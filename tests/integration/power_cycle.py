@@ -2,6 +2,7 @@
 
 import multiprocessing
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -108,7 +109,6 @@ def boot(work, marker, disk="disk"):
                 stopped = b"FINRECOVER_SUPERVISOR_STOPPED"
                 required = [
                     b"FINRECOVER_SIGNED_DRILL_COMPLETE",
-                    b"FINRECOVER_HANDOFF_GUARDS",
                     b"FINRECOVER_READER_INTERRUPTED",
                     marker.encode(),
                     stopped,
@@ -116,9 +116,18 @@ def boot(work, marker, disk="disk"):
                 if any(item not in lines for item in required):
                     print(evidence[-2400:].decode(errors="replace"))
                     raise RuntimeError("Missing integrated guest evidence.")
+                (timing,) = [
+                    line
+                    for line in lines
+                    if re.fullmatch(rb"FINRECOVER_RESTORE_NS [0-9]{1,19} [0-9]{1,19}", line)
+                ]
+                _, database, total = timing.decode("ascii").split()
+                print(
+                    f"Pending verification: database_restore_ns={database} restore_total_ns={total}"
+                )
                 print(marker, flush=True)
                 print(
-                    "PASS separate verifier, writer denial, replay, expiry and authority loss",
+                    "PASS separate verifier, writer denial, replay and authority loss",
                     flush=True,
                 )
                 print(
@@ -131,6 +140,12 @@ def boot(work, marker, disk="disk"):
             while time.monotonic() < deadline and vm.poll() is None:
                 lines = log.read_bytes().splitlines()
                 if marker.encode() in lines:
+                    if marker == "FINRECOVER_CHANGED_DENIED":
+                        if b"FINRECOVER_HANDOFF_GUARDS" not in lines:
+                            raise RuntimeError("Missing handoff failure evidence.")
+                        print(
+                            "PASS changed record, expiry and route substitution denied", flush=True
+                        )
                     if marker in ("FINRECOVER_CHANGED_DENIED", "FINRECOVER_CHANGED_CLOSED"):
                         print(marker, flush=True)
                         return
@@ -162,7 +177,7 @@ def copy_disk(directory, source, destination):
 
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
-    # Keep the extra restore outside the fixed writer observation window.
+    # Keep independent handoff failures outside the fixed writer observation window.
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         disk = Path(tmp).relative_to(directory) / "changed"
         clone = disk.with_name("copy")

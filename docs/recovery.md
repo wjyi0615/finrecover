@@ -179,6 +179,32 @@ stops admission and leaves quarantine in place. The record describes intent
 only. It cannot establish whether PostgreSQL committed, resume a lost
 session or replace the live authority. It lives on the disposable disk.
 
+### Restore outcome and timing
+
+The disposable handoff returns JSON with the original reference fields
+(`service`, `restore_id`, `snapshot_id`, `binding`) and the following fields.
+Only the four reference fields go to the verifier. The wire format is internal.
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `restored_pending_verification` only after the worker acknowledges the exact archive and the authority checks the live seal and reservation |
+| `database_restore_ns` | Worker monotonic interval around the successful `pg_restore` subprocess, including startup and exit |
+| `restore_total_ns` | Authority monotonic interval from the armed attempt through the seal and reservation checks, including local artifact checks and cluster setup |
+
+The total excludes earlier backup retrieval and staging outside the guest,
+waiting for a verification request, verification and disposal. Neither
+interval measures service RTO. The worker reports its own duration over the
+authenticated socket. The authority rejects missing, malformed, mismatched
+or impossible measurements. No cross-process clock subtraction is needed.
+
+If the authority dies it cannot send a final result. The interrupted Compose
+drill reports `indeterminate` during quarantine inspection, with only the
+restore ID and null durations. This applies even when a committed row was
+observed without acknowledgement. Never retry, adopt or claim verification
+from a reservation or an earlier pending result.
+
+### Sealed reader
+
 After restore the authority withdraws the loader socket and disables login.
 It opens a restricted repeatable-read, read-only transaction, closes admission
 again and checks that only this reader remains. The restore worker receives
@@ -197,12 +223,13 @@ reference at handoff, before reading and before confirming verification.
 The authority reports verification only after the fixed schema and row checks and
 cluster shutdown. No other process can resume a lost authority.
 
-The runner first tests changed storage after loader exit on a separate
-disposable disk. Both that disk and a cold copy must reject reuse on reboot.
-This keeps the extra restore outside the fixed commit observation window.
+The runner first tests changed storage after loader exit, expiry and route
+substitution on a separate disposable disk. Both that disk and a cold copy
+must reject the old registration and reuse on reboot. These independent
+cases run outside the fixed commit observation window.
 The timed guest checks a competing bootstrap write, a wrong requester,
-altered fields, cross-run and duplicate use, a substituted socket, expiry,
-authority death and interruption during verification. After abrupt authority loss the
+altered fields, cross-run and duplicate use, authority death and interruption
+during verification. After abrupt authority loss the
 database can remain running with admission closed until external removal.
 An absent result is indeterminate. Interrupted allocations must reject reuse
 and ordinary access after reboot and on the cold copy.
@@ -312,8 +339,8 @@ Guest init installs the fixture registration. The authority and worker drop
 capabilities and use distinct accounts. Private mount and PID namespaces hide
 both sockets from a competing client with the same UID. Before each handoff
 that client must fail to reach the published socket. One allocation completes
-the signed restore and restricted reader checks. Additional allocations test
-the handoff failures above. The last stops its authority
+the signed restore and restricted reader checks. A second loses its authority.
+The last stops its authority
 inside verification with database admission closed. A separate observer must
 still see the stopped authority and sealed reader during the final sample.
 
