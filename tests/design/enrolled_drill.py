@@ -21,11 +21,12 @@ from fence_namespace import interrupted_run, restart, until
 from finrecover.allocation import (
     ClosedCluster,
     RestoreInterrupted,
+    WorkerUnconfirmed,
     check_attempt,
     interrupted_result,
+    receive_duration,
     reserve_attempt,
     restore_attempt,
-    restore_duration,
     sealed_result,
 )
 from finrecover.backup import tool_environment
@@ -104,6 +105,8 @@ def worker(root, endpoint):
                 if result.returncode and root.name in ("restore", "guard_dead"):
                     sys.exit(72)
                 result.check_returncode()
+                if root.name == "worker_lost":
+                    os._exit(81)  # Lose only the worker after commit, before acknowledgement.
                 if root.name == "lost_ack":
                     # Withhold completion even after pg_restore reports success.
                     assert channel.recv(1) == b""
@@ -181,11 +184,6 @@ def send_archive(channel, archive, signed):
     assert socket.send_fds(channel, [packet], [archive.fileno()]) == len(packet)
 
 
-def receive_duration(channel, signed):
-    # Read one extra byte so an oversized seqpacket cannot pass by truncation.
-    return restore_duration(channel.recv(64 + 1 + 19 + 1), signed["archive_sha256"])
-
-
 def private_restore(root, cluster, channel, archive, signed, binding):
     # Only the one worker and authority mount this allocation. Test the
     # outsider while login is open, before giving the worker its descriptor.
@@ -198,7 +196,7 @@ def private_restore(root, cluster, channel, archive, signed, binding):
         assert route.samefile(cluster.endpoint)
         assert authority_check(SERVICE, "trial")[2] == binding
         send_archive(channel, archive, signed)
-        database_ns = receive_duration(channel, signed)
+        database_ns = receive_duration(channel, signed["archive_sha256"])
     finally:
         cluster.endpoint.chmod(0o700)
         route.unlink()
@@ -264,7 +262,7 @@ def restore(root, cluster, channel, archive, signed, binding):
             interrupt(channel, root.name)
         checkpoint(root, "restore")
         checkpoint(root, "guard_dead")
-        if root.name == "lost_ack":
+        if root.name in ("lost_ack", "worker_lost"):
             # Release the synthetic conflict. Observe committed data through
             # the existing session without reopening admission or retrying.
             holder.stdin.write(b"ROLLBACK;\n")
@@ -273,6 +271,9 @@ def restore(root, cluster, channel, archive, signed, binding):
                 time.monotonic() + 10,
             )
             assert scalar(holder, "SELECT array_agg(id) FROM public.items") == b"{1}\n"
+            if root.name == "worker_lost":
+                print("PASS committed row visible after load", flush=True)
+                return receive_duration(channel, signed["archive_sha256"])
             with selectors.DefaultSelector() as ready:
                 ready.register(channel, selectors.EVENT_READ)
                 assert not ready.select(0)
@@ -280,7 +281,7 @@ def restore(root, cluster, channel, archive, signed, binding):
             checkpoint(root, "lost_ack")
         holder.communicate(b"ROLLBACK;\n", timeout=5)
         assert holder.returncode == 0
-        return receive_duration(channel, signed)
+        return receive_duration(channel, signed["archive_sha256"])
 
 
 @contextmanager
@@ -460,7 +461,9 @@ def authority(root, endpoint, clients):
                     load_started_ns = time.monotonic_ns()
                     database_ns = load(root, cluster, channel, archive, signed, binding)
                     if database_ns > time.monotonic_ns() - load_started_ns:
-                        raise OperationError("Worker duration exceeds the observed load interval.")
+                        raise WorkerUnconfirmed(
+                            "Worker duration exceeds the observed load interval."
+                        )
                     assert cluster.live(source) == (target["system_id"], target["started"])
                     assert authority_check(SERVICE, "trial")[2] == binding
                     with sealed_reader(cluster) as reader:
@@ -506,6 +509,7 @@ if __name__ == "__main__":
             "verify",
             "guard_dead",
             "lost_ack",
+            "worker_lost",
             "shared",
             "private",
             *INTERRUPTIONS,

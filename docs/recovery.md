@@ -215,6 +215,22 @@ block automatic reuse. The Compose drill exercises a socket timeout and
 SIGINT before admission and again with a real loader transaction waiting
 on a catalog lock. It checks the live report separately from restart denial.
 
+If the worker disconnects before acknowledgement, sends an invalid result
+or names another archive, the live authority reports `worker_unconfirmed`.
+The status is `indeterminate`, both durations are null and no verifier
+reference is issued. A receive timeout retains the `timeout` code. The
+Compose trial exits the worker immediately after pg_restore succeeds. An
+existing witness session sees the committed row. The authority must still
+quarantine the allocation and refuse reuse after restart.
+
+The guest trial adds a row to the synthetic source after backup. It compares
+the source identity, fixture columns, constraints and rows before and after
+the guest runs. The sealed reader expects only the signed snapshot contents.
+This checks the fixture at both endpoints. Deployment isolation, independent
+expiry and live access control remain open in
+[#46](https://github.com/wjyi0615/finrecover/issues/46) under
+[ADR 0009](decisions/0009-alpha-admission.md).
+
 If the authority dies it cannot send a final result. The interrupted Compose
 drill reports `indeterminate` during quarantine inspection, with only the
 restore ID and null durations. This applies even when a committed row was

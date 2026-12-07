@@ -13,6 +13,8 @@ from threading import Event
 
 INTERRUPTIONS = ("before_timeout", "before_cancel", "during_timeout", "during_cancel")
 
+LIVE_FAILURES = (*INTERRUPTIONS, "worker_lost")
+
 
 def run(*args, timeout=30):
     return subprocess.check_output(args, timeout=timeout, text=True).strip()
@@ -146,11 +148,11 @@ def supervise(authority, root, case, compose, worker):
     guard = ctx.Process(target=primary, args=(authority, cutoff, child))
     guard.start()
     child.close()
-    controlled = case in ("complete", "private", *INTERRUPTIONS)
+    controlled = case in ("complete", "private", *LIVE_FAILURES)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             armed = Event()
-            expected_exit = "1" if case in INTERRUPTIONS else "0"
+            expected_exit = "1" if case in LIVE_FAILURES else "0"
             observer = pool.submit(fence, authority, cutoff + 10, armed, expected_exit)
             if not control.poll(3) or control.recv_bytes() != b"armed":
                 raise RuntimeError("Primary guard unavailable.")
@@ -220,7 +222,7 @@ def trial(project, case):
         )
         supervise(authority, root, case, compose, worker)
         status = run("docker", "wait", worker, timeout=10)
-        expected = {"restore": "72", "guard_dead": "72", "lost_ack": "73"}
+        expected = {"restore": "72", "guard_dead": "72", "lost_ack": "73", "worker_lost": "81"}
         if case in INTERRUPTIONS:
             expected[case] = "80"
         if status != expected.get(case, "0"):
@@ -234,13 +236,17 @@ def trial(project, case):
                 "restore_total_ns": None,
             }:
                 raise RuntimeError("Interrupted attempt claimed a confirmed outcome or timing.")
-            if case in INTERRUPTIONS:
+            if case in LIVE_FAILURES:
                 lines = run("docker", "logs", "--tail", "2", authority).splitlines()
                 expected_status = "failed" if case.startswith("before_") else "indeterminate"
                 reason = "cancelled" if case.endswith("_cancel") else "timeout"
+                marker = f"INTERRUPT {case}"
+                if case == "worker_lost":
+                    marker = "PASS committed row visible after load"
+                    reason = "worker_unconfirmed"
                 if (
                     len(lines) != 2
-                    or lines[0] != f"INTERRUPT {case}"
+                    or lines[0] != marker
                     or json.loads(lines[1])
                     != {
                         "restore_id": restore_id,
@@ -278,6 +284,6 @@ if __name__ == "__main__":
         "guard_dead",
         "lost_ack",
         "private",
-        *INTERRUPTIONS,
+        *LIVE_FAILURES,
     ):
         trial(sys.argv[1], case)

@@ -132,10 +132,24 @@ def check_attempt(ticket, run, target, binding, signed):
         raise OperationError("Cannot confirm restore attempt. Keep it quarantined.") from None
 
 
-def restore_duration(ack, archive_sha256):
+class WorkerUnconfirmed(OperationError):
+    """The worker may have committed without delivering a usable result."""
+
+
+def receive_duration(channel, archive_sha256):
     """Accept one bounded worker acknowledgement for the exact archive."""
+    try:
+        # Read one extra byte so an oversized seqpacket cannot pass by truncation.
+        ack = channel.recv(64 + 1 + 19 + 1)
+    except ConnectionError:
+        raise WorkerUnconfirmed("Worker disconnected.") from None
+    return restore_duration(ack, archive_sha256)
+
+
+def restore_duration(ack, archive_sha256):
     match = re.fullmatch(rb"([a-f0-9]{64}) ([1-9][0-9]{0,18})", ack)
-    require(match is not None and match[1] == archive_sha256.encode("ascii"))
+    if match is None or match[1] != archive_sha256.encode("ascii"):
+        raise WorkerUnconfirmed("Missing or invalid worker acknowledgement.")
     return int(match[2])
 
 
@@ -153,7 +167,7 @@ def sealed_result(ticket, run, target, binding, signed, started_ns, database_ns)
 
 
 def interrupted_result(restore_id):
-    """After authority loss only the quarantined epoch is known independently."""
+    """Report only the quarantined epoch when completion cannot be confirmed."""
     require(re.fullmatch("[a-f0-9]{32}", restore_id))
     return {
         "restore_id": restore_id,
@@ -182,6 +196,10 @@ def restore_attempt(root):
     with exclusive_epoch(root) as run:
         try:
             yield run, begin_admission
+        except WorkerUnconfirmed:
+            result = interrupted_result(run.name)
+            result["failure_code"] = "worker_unconfirmed"
+            raise RestoreInterrupted(result) from None
         except (KeyboardInterrupt, TimeoutError, subprocess.TimeoutExpired, ToolTimeout) as error:
             result = interrupted_result(run.name)
             result["failure_code"] = (

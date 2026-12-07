@@ -29,6 +29,26 @@ test -s "$work/policy.json"
     exec /app/.venv/bin/pytest -q -p no:cacheprovider --basetemp=/scratch/pytest \
         tests/integration/test_real_backup.py::test_live_producer_receipt
 ' < "$work/signer"
+# A post-backup change distinguishes the live source from the restored snapshot.
+source_sql=("${compose[@]}" exec -T postgres psql -XqAtw -U testuser -d guest_source -v ON_ERROR_STOP=1)
+"${source_sql[@]}" -c 'INSERT INTO public.items VALUES (2)'
+source_state() {
+    "${source_sql[@]}" <<'SQL'
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT system_identifier, oid, datname FROM pg_control_system(), pg_database
+WHERE datname = current_database();
+SELECT table_name, column_name, data_type, is_nullable
+FROM information_schema.columns WHERE table_schema = 'public'
+ORDER BY table_name, ordinal_position;
+SELECT conrelid, pg_get_constraintdef(oid) FROM pg_constraint
+WHERE connamespace = 'public'::regnamespace ORDER BY conrelid, conname;
+SELECT ARRAY(SELECT id FROM public.items ORDER BY id),
+       ARRAY(SELECT id FROM public.empty ORDER BY id);
+COMMIT;
+SQL
+}
+source_state > "$work/before"
+test "$(tail -1 "$work/before")" = '{1,2}|{}'
 for name in archive bundle snapshot; do
     "${compose[@]}" run --rm -T --no-deps tests cat "/handoff/$name" > "$work/$name"
 done
@@ -44,3 +64,6 @@ docker export "$guest" > "$work/root.tar"
         mkfs.ext4 -q -F -d root disk'
 )
 python3 tests/integration/power_cycle.py "$work"
+source_state > "$work/after"
+cmp -s "$work/before" "$work/after"
+echo 'PASS source identity, fixture schema and rows including post-backup change preserved'
