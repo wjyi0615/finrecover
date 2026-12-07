@@ -89,20 +89,26 @@ class TableDigest:
         return {"row_count": self.count, "sha256": self.digest.hexdigest()}
 
 
+def copy_query(name, key, fields):
+    """Use only validated catalog identifiers, including on the sealed reader."""
+    _require(key in fields and all(IDENTIFIER.fullmatch(n) for n in (name, key, *fields)))
+    columns = ", ".join(f'"{col}"' for col in fields)
+    relation = f'ONLY public."{name}"'
+    return (
+        f'COPY (SELECT {columns} FROM {relation} ORDER BY "{key}") TO STDOUT;\n'
+        f"SELECT 'COUNT ' || count(*) FROM {relation};\n"
+    )
+
+
 def observe_tables(snapshot, tables, env, work, timeout, lock_fd):
-    """Recheck interpolated tokens at the SQL boundary."""
     _require(SNAPSHOT.fullmatch(snapshot) and tables)
     expected = {}
     for name, (constraint, key, fields) in sorted(tables.items()):
-        _require(key in fields and all(IDENTIFIER.fullmatch(n) for n in (name, key, *fields)))
-        columns = ", ".join(f'"{col}"' for col in fields)
-        relation = f'ONLY public."{name}"'
         query = (
             "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
             f"SET TRANSACTION SNAPSHOT '{snapshot}';\n"
             "SET LOCAL search_path = pg_catalog; SET LOCAL row_security = off;\n"
-            f'COPY (SELECT {columns} FROM {relation} ORDER BY "{key}") TO STDOUT;\n'
-            f"SELECT 'COUNT ' || count(*) FROM {relation};\nCOMMIT;\n"
+            f"{copy_query(name, key, fields)}COMMIT;\n"
         )
         digest = TableDigest(fields, key)
         with TemporaryFile(dir=work) as script:
