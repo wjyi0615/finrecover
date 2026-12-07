@@ -13,7 +13,7 @@ from pathlib import Path
 
 from enrolled_drill import scalar
 from fence_namespace import client_env, interrupted_run, restart, until
-from guest_drill import SEALED, drill, integrated, prepare_guest
+from guest_drill import HANDOFF_FAILURES, SEALED, drill, integrated, prepare_guest
 
 from finrecover.allocation import ClosedCluster, exclusive_epoch
 from finrecover.enrollment import _validate
@@ -169,6 +169,15 @@ def observe(authority_pid):
         time.sleep(2)
 
 
+def reject_old_boot(record, machine, boot, now):
+    _validate(record, machine, record["boot_id"], now)
+    try:
+        _validate(record, machine, boot, now)
+    except OperationError:
+        return
+    raise RuntimeError("Old boot binding survived.")
+
+
 def second_boot(machine, boot):
     previous = json.loads(RECORD.read_bytes())
     host = previous["host"]
@@ -181,17 +190,11 @@ def second_boot(machine, boot):
     # Check the actual signed-drill registration as well as the writer fixture.
     # Expiry, a different machine or malformed data must not satisfy this test.
     for record in (host, registration):
-        _validate(record, machine, host["boot_id"], now)
-        try:
-            _validate(record, machine, boot, now)
-        except OperationError:
-            continue
-        raise RuntimeError("Old boot binding survived.")
+        reject_old_boot(record, machine, boot, now)
     confirm_local_commit(interrupted_run(ROOT), previous["commit"])
     check_restart(ROOT)
     check_restart(SEALED)
-    for case in ("expired", "lost_owner", "substituted"):
-        check_restart(Path("/bridge") / case / "runs")
+    check_restart(Path("/bridge/lost_owner/runs"))
     print("FINRECOVER_CLOSED_AFTER_REBOOT", flush=True)
 
 
@@ -235,8 +238,11 @@ if __name__ == "__main__":
                 )
                 print("FINRECOVER_CHANGED_CLOSED", flush=True)
             else:
-                drill("changed_attempt", prepare_guest(env))
+                trial_env = prepare_guest(env)
+                for case in HANDOFF_FAILURES:
+                    drill(case, trial_env)
                 os.sync()
+                print("FINRECOVER_HANDOFF_GUARDS", flush=True)
                 print("FINRECOVER_CHANGED_DENIED", flush=True)
             signal.pause()
             raise RuntimeError("Unexpected return from guest wait.")
@@ -265,7 +271,12 @@ if __name__ == "__main__":
                 raise RuntimeError("Guest supervisor failed.")
         time.sleep(30)
     elif sys.argv[1:] == ["check_changed"]:
-        check_restart(Path("/bridge/changed_attempt/runs"))
+        registration = json.loads(Path("/etc/finrecover/recovery.json").read_bytes())
+        machine = Path("/etc/machine-id").read_text().strip()
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        reject_old_boot(registration, machine, boot, int(time.time()))
+        for case in HANDOFF_FAILURES:
+            check_restart(Path("/bridge") / case / "runs")
     elif sys.argv[1:2] == ["observe"]:
         observe(int(sys.argv[2]))
     else:

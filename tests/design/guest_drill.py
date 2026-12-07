@@ -18,6 +18,7 @@ from finrecover.artifact import strict_json
 DRILL = Path(__file__).with_name("enrolled_drill.py")
 EXCHANGE = Path("/run/finrecover-worker")
 SEALED = Path("/bridge/sealed/runs")
+HANDOFF_FAILURES = ("changed_attempt", "expired", "substituted")
 
 
 def restricted(name):
@@ -230,8 +231,5 @@ def prepare_guest(env):
 def integrated(env):
     env = prepare_guest(env)
     ticket = drill("handoff", env)
-    drill("expired", env)
-    drill("substituted", env)
     drill("lost_owner", env)
-    print("FINRECOVER_HANDOFF_GUARDS", flush=True)
     return drill("sealed", env, ticket)

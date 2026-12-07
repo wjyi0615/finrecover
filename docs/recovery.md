@@ -223,12 +223,13 @@ reference at handoff, before reading and before confirming verification.
 The authority reports verification only after the fixed schema and row checks and
 cluster shutdown. No other process can resume a lost authority.
 
-The runner first tests changed storage after loader exit on a separate
-disposable disk. Both that disk and a cold copy must reject reuse on reboot.
-This keeps the extra restore outside the fixed commit observation window.
+The runner first tests changed storage after loader exit, expiry and route
+substitution on a separate disposable disk. Both that disk and a cold copy
+must reject the old registration and reuse on reboot. These independent
+cases run outside the fixed commit observation window.
 The timed guest checks a competing bootstrap write, a wrong requester,
-altered fields, cross-run and duplicate use, a substituted socket, expiry,
-authority death and interruption during verification. After abrupt authority loss the
+altered fields, cross-run and duplicate use, authority death and interruption
+during verification. After abrupt authority loss the
 database can remain running with admission closed until external removal.
 An absent result is indeterminate. Interrupted allocations must reject reuse
 and ordinary access after reboot and on the cold copy.
@@ -338,8 +339,8 @@ Guest init installs the fixture registration. The authority and worker drop
 capabilities and use distinct accounts. Private mount and PID namespaces hide
 both sockets from a competing client with the same UID. Before each handoff
 that client must fail to reach the published socket. One allocation completes
-the signed restore and restricted reader checks. Additional allocations test
-the handoff failures above. The last stops its authority
+the signed restore and restricted reader checks. A second loses its authority.
+The last stops its authority
 inside verification with database admission closed. A separate observer must
 still see the stopped authority and sealed reader during the final sample.
 

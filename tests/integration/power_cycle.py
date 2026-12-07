@@ -109,7 +109,6 @@ def boot(work, marker, disk="disk"):
                 stopped = b"FINRECOVER_SUPERVISOR_STOPPED"
                 required = [
                     b"FINRECOVER_SIGNED_DRILL_COMPLETE",
-                    b"FINRECOVER_HANDOFF_GUARDS",
                     b"FINRECOVER_READER_INTERRUPTED",
                     marker.encode(),
                     stopped,
@@ -128,7 +127,7 @@ def boot(work, marker, disk="disk"):
                 )
                 print(marker, flush=True)
                 print(
-                    "PASS separate verifier, writer denial, replay, expiry and authority loss",
+                    "PASS separate verifier, writer denial, replay and authority loss",
                     flush=True,
                 )
                 print(
@@ -141,6 +140,12 @@ def boot(work, marker, disk="disk"):
             while time.monotonic() < deadline and vm.poll() is None:
                 lines = log.read_bytes().splitlines()
                 if marker.encode() in lines:
+                    if marker == "FINRECOVER_CHANGED_DENIED":
+                        if b"FINRECOVER_HANDOFF_GUARDS" not in lines:
+                            raise RuntimeError("Missing handoff failure evidence.")
+                        print(
+                            "PASS changed record, expiry and route substitution denied", flush=True
+                        )
                     if marker in ("FINRECOVER_CHANGED_DENIED", "FINRECOVER_CHANGED_CLOSED"):
                         print(marker, flush=True)
                         return
@@ -172,7 +177,7 @@ def copy_disk(directory, source, destination):
 
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
-    # Keep the extra restore outside the fixed writer observation window.
+    # Keep independent handoff failures outside the fixed writer observation window.
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         disk = Path(tmp).relative_to(directory) / "changed"
         clone = disk.with_name("copy")
