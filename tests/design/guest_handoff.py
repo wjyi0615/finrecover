@@ -1,7 +1,5 @@
 """One-use requests for the synthetic guest only. No caller SQL or database route."""
 
-import hashlib
-import json
 import pwd
 import socket
 import sys
@@ -11,28 +9,13 @@ from contextlib import contextmanager
 from finrecover.enrollment import _peer
 from finrecover.process import OperationError
 
-CASES = ("handoff", "sealed", "expired", "lost_owner", "substituted")
+CASES = ("handoff", "sealed", "expired", "lost_owner", "substituted", "changed_attempt")
 LIMIT = 1024
 
 
 def identity(name):
     entry = pwd.getpwnam(name)
     return {"uid": entry.pw_uid, "gid": entry.pw_gid}
-
-
-def reference(service, cluster, target, binding, signed):
-    # The live authority retains the original values. The digest is a selector,
-    # never a credential or a substitute for authenticating the requesting peer.
-    evidence = json.dumps([binding, target, signed], sort_keys=True).encode()
-    return json.dumps(
-        dict(
-            service=service,
-            restore_id=cluster.run.name,
-            snapshot_id=signed["snapshot_id"],
-            binding=hashlib.sha256(evidence).hexdigest(),
-        ),
-        sort_keys=True,
-    ).encode()
 
 
 @contextmanager

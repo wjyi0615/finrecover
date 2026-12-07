@@ -13,7 +13,7 @@ from pathlib import Path
 
 from enrolled_drill import scalar
 from fence_namespace import client_env, interrupted_run, restart, until
-from guest_drill import SEALED, integrated
+from guest_drill import SEALED, drill, integrated, prepare_guest
 
 from finrecover.allocation import ClosedCluster, exclusive_epoch
 from finrecover.enrollment import _validate
@@ -188,22 +188,29 @@ def second_boot(machine, boot):
             continue
         raise RuntimeError("Old boot binding survived.")
     confirm_local_commit(interrupted_run(ROOT), previous["commit"])
-    interrupted = [
-        Path("/bridge") / case / "runs" for case in ("expired", "lost_owner", "substituted")
-    ]
-    for root in (ROOT, SEALED, *interrupted):
-        original = interrupted_run(root)
-        restart(root)
-        # Even a second admission attempt after the restart check must fail.
-        try:
-            with exclusive_epoch(root):
-                raise RuntimeError("Uncertain operation admitted a retry.")
-        except OperationError:
-            if interrupted_run(root) != original:
-                raise
-        if [entry for entry in root.iterdir() if entry.is_dir()] != [original]:
-            raise RuntimeError("Unexpected replacement allocation.")
+    check_restart(ROOT)
+    check_restart(SEALED)
+    for case in ("expired", "lost_owner", "substituted"):
+        check_restart(Path("/bridge") / case / "runs")
     print("FINRECOVER_CLOSED_AFTER_REBOOT", flush=True)
+
+
+def check_restart(root):
+    original = interrupted_run(root)
+    if root != ROOT:
+        attempt = json.loads((original / "attempt.json").read_bytes())
+        if attempt["restore_id"] != original.name:
+            raise RuntimeError("Interrupted restore identity changed across reboot.")
+    restart(root)
+    # Even a second admission attempt after the restart check must fail.
+    try:
+        with exclusive_epoch(root):
+            raise RuntimeError("Uncertain operation admitted a retry.")
+    except OperationError:
+        if interrupted_run(root) != original:
+            raise
+    if [entry for entry in root.iterdir() if entry.is_dir()] != [original]:
+        raise RuntimeError("Unexpected replacement allocation.")
 
 
 if __name__ == "__main__":
@@ -215,6 +222,24 @@ if __name__ == "__main__":
         subprocess.run(
             ["mount", "-t", "tmpfs", "tmpfs", "/dev/shm"], env=env, check=True, timeout=5
         )
+        if "finrecover_changed=1" in Path("/proc/cmdline").read_text().split():
+            if Path("/bridge/changed_attempt").exists():
+                subprocess.run(
+                    [sys.executable, __file__, "check_changed"],
+                    env=env,
+                    user="postgres",
+                    group="postgres",
+                    extra_groups=[],
+                    check=True,
+                    timeout=90,
+                )
+                print("FINRECOVER_CHANGED_CLOSED", flush=True)
+            else:
+                drill("changed_attempt", prepare_guest(env))
+                os.sync()
+                print("FINRECOVER_CHANGED_DENIED", flush=True)
+            signal.pause()
+            raise RuntimeError("Unexpected return from guest wait.")
         if not RECORD.exists():
             interrupted_authority = integrated(env)
         with subprocess.Popen(
@@ -239,6 +264,8 @@ if __name__ == "__main__":
             if supervisor.wait(timeout=300) != 0:
                 raise RuntimeError("Guest supervisor failed.")
         time.sleep(30)
+    elif sys.argv[1:] == ["check_changed"]:
+        check_restart(Path("/bridge/changed_attempt/runs"))
     elif sys.argv[1:2] == ["observe"]:
         observe(int(sys.argv[2]))
     else:

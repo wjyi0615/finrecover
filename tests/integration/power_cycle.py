@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -86,7 +87,8 @@ def boot(work, marker, disk="disk"):
         f"file={work / disk},format=raw,if=virtio,cache=writethrough",
         "-append",
         "console=ttyS0 root=/dev/vda rw rootwait panic=1 "
-        "init=/app/tests/design/boot_trial.py finrecover_trial=1",
+        "init=/app/tests/design/boot_trial.py finrecover_trial=1"
+        + (" finrecover_changed=1" if marker.startswith("FINRECOVER_CHANGED_") else ""),
     ]
     log = work / f"{disk}-{marker}"
     # Fix expiry before launching the guest. No message from the guest can
@@ -129,6 +131,9 @@ def boot(work, marker, disk="disk"):
             while time.monotonic() < deadline and vm.poll() is None:
                 lines = log.read_bytes().splitlines()
                 if marker.encode() in lines:
+                    if marker in ("FINRECOVER_CHANGED_DENIED", "FINRECOVER_CHANGED_CLOSED"):
+                        print(marker, flush=True)
+                        return
                     if b"FINRECOVER_UNACKNOWLEDGED_LOCAL_COMMIT" not in lines:
                         raise RuntimeError("Missing offline WAL evidence.")
                     print(
@@ -146,16 +151,29 @@ def boot(work, marker, disk="disk"):
             vm.wait(timeout=10)
 
 
-if __name__ == "__main__":
-    directory = Path(sys.argv[1])
-    boot(directory, "FINRECOVER_ACTIVE_TRANSACTION")
-    # Copy before either restart can change the interrupted evidence.
+def copy_disk(directory, source, destination):
     subprocess.run(
-        ["cp", "--reflink=auto", "--sparse=always", "disk", "clone"],
+        ["cp", "--reflink=auto", "--sparse=always", source, destination],
         cwd=directory,
         check=True,
         timeout=90,
     )
+
+
+if __name__ == "__main__":
+    directory = Path(sys.argv[1])
+    # Keep the extra restore outside the fixed writer observation window.
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        disk = Path(tmp).relative_to(directory) / "changed"
+        clone = disk.with_name("copy")
+        copy_disk(directory, "disk", disk)
+        boot(directory, "FINRECOVER_CHANGED_DENIED", disk)
+        copy_disk(directory, disk, clone)
+        for image in (disk, clone):
+            boot(directory, "FINRECOVER_CHANGED_CLOSED", image)
+    boot(directory, "FINRECOVER_ACTIVE_TRANSACTION")
+    # Copy before either restart can change the interrupted evidence.
+    copy_disk(directory, "disk", "clone")
     boot(directory, "FINRECOVER_CLOSED_AFTER_REBOOT")
     boot(directory, "FINRECOVER_CLOSED_AFTER_REBOOT", disk="clone")
     print("PASS cold copy rejected stale registration, reuse and ordinary access", flush=True)
