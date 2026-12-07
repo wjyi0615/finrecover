@@ -243,7 +243,7 @@ After restore the authority withdraws the loader socket and disables login.
 It opens a restricted repeatable-read, read-only transaction, closes admission
 again and checks that only this reader remains. The restore worker receives
 a reference and exits. The authority retains the original session, epoch,
-route and signed evidence. A later client requests the fixed checks through
+route and signed evidence. A later client requests verification through
 a one-use Unix socket. It cannot provide SQL, credentials or a database path.
 
 The reference selects the service, restore epoch and full snapshot. Its
@@ -254,10 +254,30 @@ requests cannot extend the deadline. Before reading, the authority checks
 policy, quarantine, route identity, admission and the existing reader again.
 The saved record and current evidence must match the original in-memory
 reference at handoff, before reading and before confirming verification.
-The authority reports verification only after the fixed schema and row checks and
-cluster shutdown. No other process can resume a lost authority.
+No other process can resume a lost authority.
 
-The runner first tests changed storage after loader exit, expiry and route
+### Signed comparison in the disposable guest
+
+The same repeatable-read, read-only transaction checks the closed database
+OID, restricted verifier and full PG15 object inventory. It requires exactly
+the signed tables, ordered int4 columns, nullability and named primary keys.
+Only validated identifiers from the live catalog enter the fixed COPY query.
+For each table the reader streams rows in primary-key order, checks an
+independent count and compares the canonical SHA-256 digest with the receipt.
+Receipt data cannot supply SQL. The trial still admits only its synthetic
+fixture. Separate disposable tests cover other layouts and multi-chunk reads.
+
+The authority rechecks the seal after comparison. Only after reader completion,
+cluster shutdown and final binding checks can the requester receive the exact
+reference with `status=verified` and a positive `verification_ns`. This monotonic
+interval covers comparison, the final live seal check and reader commit. It
+excludes restore, client wait and cluster disposal. Missing confirmation
+never proves verification. Mismatch leaves the allocation quarantined.
+The guest changes one value before sealing in a separate fault trial. The
+row count stays constant, verification fails and the reference cannot be reused.
+Installed recovery commands remain disabled under ADR 0009.
+
+The runner first tests changed rows, changed storage after loader exit, expiry and route
 substitution on a separate disposable disk. Both that disk and a cold copy
 must reject the old registration and reuse on reboot. These independent
 cases run outside the fixed commit observation window.

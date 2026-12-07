@@ -125,6 +125,12 @@ def boot(work, marker, disk="disk"):
                 print(
                     f"Pending verification: database_restore_ns={database} restore_total_ns={total}"
                 )
+                (verification,) = [
+                    line.split()[1]
+                    for line in lines
+                    if re.fullmatch(rb"FINRECOVER_VERIFY_NS [1-9][0-9]{0,18}", line)
+                ]
+                print(f"Verified signed profile: verification_ns={int(verification)}")
                 print(marker, flush=True)
                 print(
                     "PASS separate verifier, writer denial, replay and authority loss",
@@ -141,6 +147,9 @@ def boot(work, marker, disk="disk"):
                 lines = log.read_bytes().splitlines()
                 if marker.encode() in lines:
                     if marker == "FINRECOVER_CHANGED_DENIED":
+                        if b"FINRECOVER_CHANGED_ROWS_DENIED" not in lines:
+                            raise RuntimeError("Missing signed data mismatch evidence.")
+                        print("PASS same-count row substitution denied", flush=True)
                         if b"FINRECOVER_HANDOFF_GUARDS" not in lines:
                             raise RuntimeError("Missing handoff failure evidence.")
                         print(

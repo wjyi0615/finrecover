@@ -18,7 +18,7 @@ from finrecover.artifact import strict_json
 DRILL = Path(__file__).with_name("enrolled_drill.py")
 EXCHANGE = Path("/run/finrecover-worker")
 SEALED = Path("/bridge/sealed/runs")
-HANDOFF_FAILURES = ("changed_attempt", "expired", "substituted")
+HANDOFF_FAILURES = ("changed_attempt", "expired", "substituted", "changed_rows")
 
 
 def restricted(name):
@@ -160,6 +160,13 @@ def drill(case, env, stale=None):
         expect(case, ticket, 76, env)
         return
     reject_writer(root, env)
+    if case == "changed_rows":
+        expect(case, ticket, 77, env)
+        if authority.wait(timeout=30) != 82:
+            raise RuntimeError("Missing signed data mismatch.")
+        expect(case, ticket, 76, env)
+        print("FINRECOVER_CHANGED_ROWS_DENIED", flush=True)
+        return
     if case == "changed_attempt":
         # Simulate storage corruption after the loader exits. The requester
         # still presents the correct original reference over the same route.

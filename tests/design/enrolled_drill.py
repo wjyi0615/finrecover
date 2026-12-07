@@ -33,6 +33,7 @@ from finrecover.backup import tool_environment
 from finrecover.enrollment import SOCKET, _enrolled, _peer, authority_check, inspected_archive
 from finrecover.issuance import authenticated_copy
 from finrecover.process import OperationError
+from finrecover.verification import VerificationMismatch, verify_tables
 
 SERVICE = "example-postgres"
 INTERRUPTIONS = ("before_timeout", "before_cancel", "during_timeout", "during_cancel")
@@ -285,10 +286,13 @@ def restore(root, cluster, channel, archive, signed, binding):
 
 
 @contextmanager
-def sealed_reader(cluster):
+def sealed_reader(cluster, case):
     db = cluster.database
     cluster.sql(f"ALTER DATABASE {db} CONNECTION LIMIT 1")
     cluster.sql(f"ALTER DATABASE {db} ALLOW_CONNECTIONS true")
+    if case == "changed_rows":
+        # Synthetic fault before sealing. Preserve the table shape and count.
+        cluster.sql("UPDATE public.items SET id=2 WHERE id=1", db)
     cluster.sql("CREATE ROLE verifier NOLOGIN CONNECTION LIMIT 1")
     cluster.sql("GRANT SELECT ON public.items, public.empty TO verifier", db)
     cluster.sql(f"GRANT CONNECT ON DATABASE {db} TO verifier")
@@ -338,37 +342,19 @@ def check_seal(root, cluster, reader, target, binding):
     )
 
 
-def verify(root, reader, target):
+def verify(root, cluster, reader, target, binding, expected):
     checkpoint(root, "verify")
     if root.name == "sealed":
         os.kill(os.getpid(), signal.SIGSTOP)
         raise RuntimeError("Interrupted reader must never resume.")
-    output, _ = reader.communicate(
-        b"""
-        SET LOCAL search_path=pg_catalog;
-        SELECT oid FROM pg_database WHERE datname=current_database() AND NOT datallowconn;
-        SHOW transaction_read_only;
-        SELECT c.relname,a.attname,a.atttypid::regtype,a.attnotnull,k.conname,
-               pg_get_constraintdef(k.oid)
-        FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid
-        LEFT JOIN pg_constraint k ON k.conrelid=c.oid
-        WHERE c.relnamespace='public'::regnamespace AND c.relkind='r'
-          AND a.attnum>0 AND NOT a.attisdropped ORDER BY c.relname;
-        SELECT id FROM public.items ORDER BY id;
-        SELECT count(*) FROM public.empty;
-        COMMIT;
-    """,
-        timeout=10,
-    )
-    assert reader.returncode == 0
-    assert output.decode().splitlines() == [
-        str(target["database_oid"]),
-        "on",
-        "empty|id|integer|t|empty_pkey|PRIMARY KEY (id)",
-        "items|id|integer|t|items_pkey|PRIMARY KEY (id)",
-        "1",
-        "0",
-    ]
+    started = time.monotonic_ns()
+    verify_tables(reader, target["database_oid"], expected, cluster.deadline)
+    check_seal(root, cluster, reader, target, binding)
+    output, _ = reader.communicate(b"COMMIT;\n", timeout=cluster.remaining())
+    assert reader.returncode == 0 and not output
+    elapsed = time.monotonic_ns() - started
+    assert elapsed > 0
+    return elapsed
 
 
 def fixture_expectations():
@@ -466,7 +452,7 @@ def authority(root, endpoint, clients):
                         )
                     assert cluster.live(source) == (target["system_id"], target["started"])
                     assert authority_check(SERVICE, "trial")[2] == binding
-                    with sealed_reader(cluster) as reader:
+                    with sealed_reader(cluster, root.name) as reader:
                         check_seal(root, cluster, reader, target, binding)
                         report = sealed_result(
                             ticket, run, target, binding, signed, started_ns, database_ns
@@ -484,7 +470,9 @@ def authority(root, endpoint, clients):
                             except OperationError:
                                 sys.exit(79)  # Refuse the request before reading restored rows.
                             cluster.remaining()
-                        verify(root, reader, target)
+                        verification_ns = verify(
+                            root, cluster, reader, target, binding, signed["expected"]
+                        )
                 assert cluster.live(source) == (target["system_id"], target["started"])
                 assert authority_check(SERVICE, "trial")[2] == binding
         if requester is not None:
@@ -493,7 +481,8 @@ def authority(root, endpoint, clients):
             assert (run.parent / "active").read_text() == run.name
             check_attempt(ticket, run, target, binding, signed)
             cluster.remaining()
-            requester.sendall(b"verified")
+            result = dict(json.loads(ticket), status="verified", verification_ns=verification_ns)
+            requester.sendall(json.dumps(result, sort_keys=True).encode())
     print("PASS synthetic signed drill, closed reader handoff and stopped allocation", flush=True)
 
 
@@ -534,6 +523,10 @@ if __name__ == "__main__":
         try:
             with ExitStack() as clients:
                 authority(root, endpoint, clients)
+        except VerificationMismatch:
+            if case == "changed_rows":
+                sys.exit(82)
+            raise
         except RestoreInterrupted as error:
             print(json.dumps(error.result), flush=True)
             sys.exit(1)
