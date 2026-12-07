@@ -1,18 +1,21 @@
 import json
 import os
 import stat
+import subprocess
 
 import pytest
 
 from finrecover.allocation import (
+    RestoreInterrupted,
     check_attempt,
     exclusive_epoch,
     interrupted_result,
     reserve_attempt,
+    restore_attempt,
     restore_duration,
     sealed_result,
 )
-from finrecover.process import OperationError
+from finrecover.process import OperationError, ToolTimeout
 
 
 def evidence(run):
@@ -168,3 +171,43 @@ def test_interrupted_result_has_no_verifier_reference_or_inferred_duration():
     }
     with pytest.raises(OperationError):
         interrupted_result("invalid")
+
+
+@pytest.mark.parametrize("admission", [False, True])
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (KeyboardInterrupt(), "cancelled"),
+        (TimeoutError("private diagnostic"), "timeout"),
+        (ToolTimeout("private diagnostic"), "timeout"),
+        (subprocess.TimeoutExpired(["private diagnostic"], 1), "timeout"),
+    ],
+)
+def test_interruption_depends_on_live_admission_boundary(tmp_path, admission, error, code):
+    with pytest.raises(RestoreInterrupted) as caught, restore_attempt(tmp_path) as (run, begin):
+        reserve_attempt(run, *evidence(run))
+        if admission:
+            # Interruption can land before the first grant returns.
+            begin()
+        raise error
+    assert caught.value.result == {
+        "restore_id": run.name,
+        "status": "indeterminate" if admission else "failed",
+        "failure_code": code,
+        "database_restore_ns": None,
+        "restore_total_ns": None,
+    }
+    assert "private diagnostic" not in str(caught.value)
+    assert (tmp_path / "active").read_text() == run.name
+    assert (run / "QUARANTINED").exists()
+    assert interrupted_result(run.name)["status"] == "indeterminate"
+    with pytest.raises(OperationError), restore_attempt(tmp_path):
+        pytest.fail("interruption permitted retry")
+
+
+def test_admission_cannot_restart_or_hide_program_errors(tmp_path):
+    with pytest.raises(ValueError, match="unexpected"), restore_attempt(tmp_path) as (_, begin):
+        begin()
+        with pytest.raises(OperationError):
+            begin()
+        raise ValueError("unexpected")

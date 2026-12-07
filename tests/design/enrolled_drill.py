@@ -20,10 +20,11 @@ from fence_namespace import interrupted_run, restart, until
 
 from finrecover.allocation import (
     ClosedCluster,
+    RestoreInterrupted,
     check_attempt,
-    exclusive_epoch,
     interrupted_result,
     reserve_attempt,
+    restore_attempt,
     restore_duration,
     sealed_result,
 )
@@ -33,6 +34,19 @@ from finrecover.issuance import authenticated_copy
 from finrecover.process import OperationError
 
 SERVICE = "example-postgres"
+INTERRUPTIONS = ("before_timeout", "before_cancel", "during_timeout", "during_cancel")
+
+
+def interrupt(channel, case):
+    # The worker is waiting for its descriptor or blocked on a real catalog lock.
+    print(f"INTERRUPT {case}", flush=True)
+    if case.endswith("_cancel"):
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        signal.raise_signal(signal.SIGINT)
+    else:
+        channel.settimeout(0.25)
+        channel.recv(1)
+    raise RuntimeError("Expected an interruption while the worker was blocked.")
 
 
 def checkpoint(root, stage):
@@ -95,13 +109,17 @@ def worker(root, endpoint):
                     assert channel.recv(1) == b""
                     sys.exit(73)
                 channel.sendall(f"{digest} {database_ns}".encode("ascii"))
-                if root.name in guest_handoff.CASES:
+                if root.name in guest_handoff.CASES or root.name in INTERRUPTIONS:
                     report = channel.recv(guest_handoff.LIMIT + 1)
-                    assert 0 < len(report) <= guest_handoff.LIMIT
+                    if not 0 < len(report) <= guest_handoff.LIMIT:
+                        raise OperationError("Missing or invalid sealed result.")
                     sys.stdout.buffer.write(report)
 
 
-def configure_peers(cluster):
+def configure_peers(cluster, begin_admission):
+    # Even a partially applied admission change makes rollback uncertain.
+    cluster.remaining()
+    begin_admission()
     # Only this fixture changes the running peer map. Ordinary restart retains
     # the reject-only default. Remove temporary rules before enabling LOGIN.
     db, loader = cluster.database, cluster.loader
@@ -242,6 +260,8 @@ def restore(root, cluster, channel, archive, signed, binding):
             route.unlink()
         cluster.sql(f"ALTER ROLE {loader} NOLOGIN")
         cluster.sql(f"ALTER DATABASE {db} ALLOW_CONNECTIONS false")
+        if root.name in ("during_timeout", "during_cancel"):
+            interrupt(channel, root.name)
         checkpoint(root, "restore")
         checkpoint(root, "guard_dead")
         if root.name == "lost_ack":
@@ -391,7 +411,10 @@ def authority(root, endpoint, clients):
     root.mkdir(mode=0o755)
     until((root / "armed").exists, time.monotonic() + 30)
     started_ns = time.monotonic_ns()
-    with exclusive_epoch(root / "runs") as run, (incoming / "archive").open("rb") as stream:
+    with (
+        restore_attempt(root / "runs") as (run, begin_admission),
+        (incoming / "archive").open("rb") as stream,
+    ):
         (root / "epoch").write_text(run.name)
         with authenticated_copy(
             SERVICE,
@@ -408,8 +431,8 @@ def authority(root, endpoint, clients):
                 ticket = reserve_attempt(run, target, binding, signed)
                 check_attempt(ticket, run, target, authority_check(SERVICE, "trial")[2], signed)
                 cluster.remaining()
-                configure_peers(cluster)
                 if root.name == "shared":
+                    configure_peers(cluster, begin_admission)
                     expose_without_conflict(root, cluster)
                     raise RuntimeError("Negative control must never reach verification.")
                 with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as channel:
@@ -417,6 +440,18 @@ def authority(root, endpoint, clients):
                     channel.connect(str(endpoint))
                     _peer(channel, host["worker"])
                     assert channel.recv(65) == binding.encode()
+                    if root.name in ("before_timeout", "before_cancel"):
+                        assert (
+                            cluster.sql(
+                                "SELECT NOT datallowconn AND NOT rolcanlogin "
+                                "FROM pg_database, pg_roles "
+                                f"WHERE datname='{cluster.database}' AND rolname='{cluster.loader}'"
+                            )
+                            == b"t"
+                        )
+                        interrupt(channel, root.name)
+                    check_attempt(ticket, run, target, authority_check(SERVICE, "trial")[2], signed)
+                    configure_peers(cluster, begin_admission)
                     load = (
                         private_restore
                         if root.name == "private" or root.name in guest_handoff.CASES
@@ -473,6 +508,7 @@ if __name__ == "__main__":
             "lost_ack",
             "shared",
             "private",
+            *INTERRUPTIONS,
             *guest_handoff.CASES,
         )
     ):
@@ -480,10 +516,23 @@ if __name__ == "__main__":
     root = Path("/bridge") / case
     endpoint = SOCKET.with_name(case)
     if action == "worker":
-        worker(root, endpoint)
+        try:
+            worker(root, endpoint)
+        except (
+            OperationError,
+            BrokenPipeError,
+            ConnectionResetError,
+            subprocess.CalledProcessError,
+        ):
+            print("Worker could not confirm completion.", file=sys.stderr)
+            sys.exit(80)
     elif action == "authority":
-        with ExitStack() as clients:
-            authority(root, endpoint, clients)
+        try:
+            with ExitStack() as clients:
+                authority(root, endpoint, clients)
+        except RestoreInterrupted as error:
+            print(json.dumps(error.result), flush=True)
+            sys.exit(1)
     elif action == "check" and case in guest_handoff.CASES:
         guest_handoff.request(root)
     elif action == "restart":
