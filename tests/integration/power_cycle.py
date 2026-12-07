@@ -2,6 +2,7 @@
 
 import multiprocessing
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -116,6 +117,15 @@ def boot(work, marker, disk="disk"):
                 if any(item not in lines for item in required):
                     print(evidence[-2400:].decode(errors="replace"))
                     raise RuntimeError("Missing integrated guest evidence.")
+                (timing,) = [
+                    line
+                    for line in lines
+                    if re.fullmatch(rb"FINRECOVER_RESTORE_NS [0-9]{1,19} [0-9]{1,19}", line)
+                ]
+                _, database, total = timing.decode("ascii").split()
+                print(
+                    f"Pending verification: database_restore_ns={database} restore_total_ns={total}"
+                )
                 print(marker, flush=True)
                 print(
                     "PASS separate verifier, writer denial, replay, expiry and authority loss",

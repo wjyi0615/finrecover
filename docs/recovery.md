@@ -179,6 +179,32 @@ stops admission and leaves quarantine in place. The record describes intent
 only. It cannot establish whether PostgreSQL committed, resume a lost
 session or replace the live authority. It lives on the disposable disk.
 
+### Restore outcome and timing
+
+The disposable handoff returns JSON with the original reference fields
+(`service`, `restore_id`, `snapshot_id`, `binding`) and the following fields.
+Only the four reference fields go to the verifier. The wire format is internal.
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `restored_pending_verification` only after the worker acknowledges the exact archive and the authority checks the live seal and reservation |
+| `database_restore_ns` | Worker monotonic interval around the successful `pg_restore` subprocess, including startup and exit |
+| `restore_total_ns` | Authority monotonic interval from the armed attempt through the seal and reservation checks, including local artifact checks and cluster setup |
+
+The total excludes earlier backup retrieval and staging outside the guest,
+waiting for a verification request, verification and disposal. Neither
+interval measures service RTO. The worker reports its own duration over the
+authenticated socket. The authority rejects missing, malformed, mismatched
+or impossible measurements. No cross-process clock subtraction is needed.
+
+If the authority dies it cannot send a final result. The interrupted Compose
+drill reports `indeterminate` during quarantine inspection, with only the
+restore ID and null durations. This applies even when a committed row was
+observed without acknowledgement. Never retry, adopt or claim verification
+from a reservation or an earlier pending result.
+
+### Sealed reader
+
 After restore the authority withdraws the loader socket and disables login.
 It opens a restricted repeatable-read, read-only transaction, closes admission
 again and checks that only this reader remains. The restore worker receives

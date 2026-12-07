@@ -1,5 +1,6 @@
 """One-use requests for the synthetic guest only. No caller SQL or database route."""
 
+import json
 import pwd
 import socket
 import sys
@@ -19,7 +20,7 @@ def identity(name):
 
 
 @contextmanager
-def verifier_request(root, cluster, channel, ticket):
+def verifier_request(root, cluster, channel, ticket, report):
     path = root / "check"
     deadline = min(cluster.deadline, time.monotonic() + (3 if root.name == "expired" else 45))
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
@@ -27,7 +28,9 @@ def verifier_request(root, cluster, channel, ticket):
         try:
             path.chmod(0o622)
             listener.listen(1)
-            channel.sendall(ticket)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Sealed request expired before handoff.")
+            channel.sendall(json.dumps(report, sort_keys=True).encode())
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:

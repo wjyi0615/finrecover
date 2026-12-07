@@ -13,6 +13,8 @@ from pathlib import Path
 
 from fence_namespace import until
 
+from finrecover.artifact import strict_json
+
 DRILL = Path(__file__).with_name("enrolled_drill.py")
 EXCHANGE = Path("/run/finrecover-worker")
 SEALED = Path("/bridge/sealed/runs")
@@ -137,8 +139,18 @@ def drill(case, env, stale=None):
     reserved = (root / "runs" / epoch / "attempt.json").read_bytes()
     challenge(root, env)
     (root / "denied").touch(exist_ok=False)
-    ticket, _ = worker.communicate(timeout=65)
-    if worker.returncode != 0 or ticket != reserved or json.loads(ticket)["restore_id"] != epoch:
+    raw, _ = worker.communicate(timeout=65)
+    if worker.returncode != 0:
+        raise RuntimeError("Guest loader did not complete.")
+    report = strict_json(raw)
+    if report.pop("status") != "restored_pending_verification":
+        raise RuntimeError("Unexpected restore outcome before verification.")
+    database = report.pop("database_restore_ns")
+    total = report.pop("restore_total_ns")
+    if type(database) is not int or type(total) is not int or not 0 < database <= total:
+        raise RuntimeError("Invalid restore durations.")
+    ticket = json.dumps(report, sort_keys=True).encode()
+    if ticket != reserved or report["restore_id"] != epoch:
         raise RuntimeError("Guest loader failed to return its sealed reference.")
     # The restore process and its descriptors are gone before any request.
     if case == "expired":
@@ -173,6 +185,7 @@ def drill(case, env, stale=None):
         reject_writer(root, env)
         return
     if case == "handoff":
+        print(f"FINRECOVER_RESTORE_NS {database} {total}", flush=True)
         expect(case, ticket, 75, env, "frworker")
         for field in ("service", "restore_id", "snapshot_id", "binding"):
             altered = json.loads(ticket)

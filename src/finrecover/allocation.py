@@ -132,6 +132,37 @@ def check_attempt(ticket, run, target, binding, signed):
         raise OperationError("Cannot confirm restore attempt. Keep it quarantined.") from None
 
 
+def restore_duration(ack, archive_sha256):
+    """Accept one bounded worker acknowledgement for the exact archive."""
+    match = re.fullmatch(rb"([a-f0-9]{64}) ([1-9][0-9]{0,18})", ack)
+    require(match is not None and match[1] == archive_sha256.encode("ascii"))
+    return int(match[2])
+
+
+def sealed_result(ticket, run, target, binding, signed, started_ns, database_ns):
+    """Called by the live authority only after it confirms the read-only seal."""
+    check_attempt(ticket, run, target, binding, signed)
+    total_ns = time.monotonic_ns() - started_ns
+    require(type(database_ns) is int and 0 < database_ns <= total_ns)
+    return {
+        **json.loads(ticket),
+        "status": "restored_pending_verification",
+        "database_restore_ns": database_ns,
+        "restore_total_ns": total_ns,
+    }
+
+
+def interrupted_result(restore_id):
+    """After authority loss only the quarantined epoch is known independently."""
+    require(re.fullmatch("[a-f0-9]{32}", restore_id))
+    return {
+        "restore_id": restore_id,
+        "status": "indeterminate",
+        "database_restore_ns": None,
+        "restore_total_ns": None,
+    }
+
+
 class ClosedCluster:
     """Own only the foreground postmaster started in a new private epoch."""
 

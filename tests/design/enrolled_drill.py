@@ -16,9 +16,17 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import guest_handoff
-from fence_namespace import restart, until
+from fence_namespace import interrupted_run, restart, until
 
-from finrecover.allocation import ClosedCluster, check_attempt, exclusive_epoch, reserve_attempt
+from finrecover.allocation import (
+    ClosedCluster,
+    check_attempt,
+    exclusive_epoch,
+    interrupted_result,
+    reserve_attempt,
+    restore_duration,
+    sealed_result,
+)
 from finrecover.backup import tool_environment
 from finrecover.enrollment import SOCKET, _enrolled, _peer, authority_check, inspected_archive
 from finrecover.issuance import authenticated_copy
@@ -57,6 +65,8 @@ def worker(root, endpoint):
                 else:
                     raise AssertionError("Worker could publish another route.")
                 assert _enrolled("worker", SERVICE, "trial")[2] == binding
+                env = tool_environment(Path(tmp))
+                started_ns = time.monotonic_ns()
                 result = subprocess.run(
                     [
                         "pg_restore",
@@ -69,13 +79,14 @@ def worker(root, endpoint):
                         f"host={root} port=5432 dbname=drill_{epoch} user=loader_{epoch} "
                         "requirepeer=postgres connect_timeout=3",
                     ],
-                    env=tool_environment(Path(tmp)),
+                    env=env,
                     cwd=tmp,
                     stdin=archive,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     timeout=60,
                 )
+                database_ns = time.monotonic_ns() - started_ns
                 if result.returncode and root.name in ("restore", "guard_dead"):
                     sys.exit(72)
                 result.check_returncode()
@@ -83,11 +94,11 @@ def worker(root, endpoint):
                     # Withhold completion even after pg_restore reports success.
                     assert channel.recv(1) == b""
                     sys.exit(73)
-                channel.sendall(digest.encode())
+                channel.sendall(f"{digest} {database_ns}".encode("ascii"))
                 if root.name in guest_handoff.CASES:
-                    ticket = channel.recv(guest_handoff.LIMIT + 1)
-                    assert 0 < len(ticket) <= guest_handoff.LIMIT
-                    sys.stdout.buffer.write(ticket)
+                    report = channel.recv(guest_handoff.LIMIT + 1)
+                    assert 0 < len(report) <= guest_handoff.LIMIT
+                    sys.stdout.buffer.write(report)
 
 
 def configure_peers(cluster):
@@ -152,6 +163,11 @@ def send_archive(channel, archive, signed):
     assert socket.send_fds(channel, [packet], [archive.fileno()]) == len(packet)
 
 
+def receive_duration(channel, signed):
+    # Read one extra byte so an oversized seqpacket cannot pass by truncation.
+    return restore_duration(channel.recv(64 + 1 + 19 + 1), signed["archive_sha256"])
+
+
 def private_restore(root, cluster, channel, archive, signed, binding):
     # Only the one worker and authority mount this allocation. Test the
     # outsider while login is open, before giving the worker its descriptor.
@@ -164,7 +180,7 @@ def private_restore(root, cluster, channel, archive, signed, binding):
         assert route.samefile(cluster.endpoint)
         assert authority_check(SERVICE, "trial")[2] == binding
         send_archive(channel, archive, signed)
-        assert channel.recv(65) == signed["archive_sha256"].encode()
+        database_ns = receive_duration(channel, signed)
     finally:
         cluster.endpoint.chmod(0o700)
         route.unlink()
@@ -177,6 +193,7 @@ def private_restore(root, cluster, channel, archive, signed, binding):
         ),
         time.monotonic() + 3,
     )
+    return database_ns
 
 
 def restore(root, cluster, channel, archive, signed, binding):
@@ -243,7 +260,7 @@ def restore(root, cluster, channel, archive, signed, binding):
             checkpoint(root, "lost_ack")
         holder.communicate(b"ROLLBACK;\n", timeout=5)
         assert holder.returncode == 0
-        assert channel.recv(65) == signed["archive_sha256"].encode()
+        return receive_duration(channel, signed)
 
 
 @contextmanager
@@ -373,6 +390,7 @@ def authority(root, endpoint, clients):
     incoming = Path("/handoff")
     root.mkdir(mode=0o755)
     until((root / "armed").exists, time.monotonic() + 30)
+    started_ns = time.monotonic_ns()
     with exclusive_epoch(root / "runs") as run, (incoming / "archive").open("rb") as stream:
         (root / "epoch").write_text(run.name)
         with authenticated_copy(
@@ -404,15 +422,23 @@ def authority(root, endpoint, clients):
                         if root.name == "private" or root.name in guest_handoff.CASES
                         else restore
                     )
-                    load(root, cluster, channel, archive, signed, binding)
+                    load_started_ns = time.monotonic_ns()
+                    database_ns = load(root, cluster, channel, archive, signed, binding)
+                    if database_ns > time.monotonic_ns() - load_started_ns:
+                        raise OperationError("Worker duration exceeds the observed load interval.")
                     assert cluster.live(source) == (target["system_id"], target["started"])
                     assert authority_check(SERVICE, "trial")[2] == binding
                     with sealed_reader(cluster) as reader:
+                        check_seal(root, cluster, reader, target, binding)
+                        report = sealed_result(
+                            ticket, run, target, binding, signed, started_ns, database_ns
+                        )
+                        cluster.remaining()
                         if root.name in guest_handoff.CASES:
-                            check_seal(root, cluster, reader, target, binding)
-                            check_attempt(ticket, run, target, binding, signed)
                             requester = clients.enter_context(
-                                guest_handoff.verifier_request(root, cluster, channel, ticket)
+                                guest_handoff.verifier_request(
+                                    root, cluster, channel, ticket, report
+                                )
                             )
                             check_seal(root, cluster, reader, target, binding)
                             try:
@@ -461,6 +487,10 @@ if __name__ == "__main__":
     elif action == "check" and case in guest_handoff.CASES:
         guest_handoff.request(root)
     elif action == "restart":
-        restart(root / "runs")
+        runs = root / "runs"
+        outcome = interrupted_result(interrupted_run(runs).name)
+        assert outcome["restore_id"] == (root / "epoch").read_text()
+        restart(runs)
+        print(json.dumps(outcome))
     else:
         raise ValueError("Unknown action.")

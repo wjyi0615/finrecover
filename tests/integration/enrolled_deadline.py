@@ -1,5 +1,6 @@
 """Host-side deadline for one disposable Compose authority, independent of test progress."""
 
+import json
 import multiprocessing
 import os
 import re
@@ -219,7 +220,14 @@ def trial(project, case):
         if status != expected.get(case, "0"):
             raise RuntimeError("Unexpected worker outcome.")
         if case not in ("complete", "private"):
-            run(*compose, "--rm", "drill", "restart", case)
+            report = json.loads(run(*compose, "--rm", "drill", "restart", case))
+            if not re.fullmatch("[a-f0-9]{32}", report.pop("restore_id")) or report != {
+                "status": "indeterminate",
+                "database_restore_ns": None,
+                "restore_total_ns": None,
+            }:
+                raise RuntimeError("Interrupted attempt claimed a confirmed outcome or timing.")
+            print(f"PASS {case} indeterminate without confirmed timings", flush=True)
         print(f"PASS enrolled drill {case}", flush=True)
     finally:
         # Only report code locations from the disposable fixture.

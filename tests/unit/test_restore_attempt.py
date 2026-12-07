@@ -4,7 +4,14 @@ import stat
 
 import pytest
 
-from finrecover.allocation import check_attempt, exclusive_epoch, reserve_attempt
+from finrecover.allocation import (
+    check_attempt,
+    exclusive_epoch,
+    interrupted_result,
+    reserve_attempt,
+    restore_duration,
+    sealed_result,
+)
 from finrecover.process import OperationError
 
 
@@ -117,3 +124,47 @@ def test_sync_failure_keeps_epoch_closed(tmp_path, monkeypatch, directory):
     assert (tmp_path / "active").read_text() == run.name
     with pytest.raises(OperationError), exclusive_epoch(tmp_path):
         pytest.fail("failed persistence admitted another attempt")
+
+
+@pytest.mark.parametrize(
+    "suffix", [b"", b" 0", b" -1", b" 3.2", b" 1\n", b" 1 2", b" 1" * 50, b" " + b"9" * 20]
+)
+def test_reject_incomplete_or_invalid_ack(suffix):
+    with pytest.raises(OperationError):
+        restore_duration(b"a" * 64 + suffix, "a" * 64)
+
+
+def test_reject_ack_for_different_archive():
+    with pytest.raises(OperationError):
+        restore_duration(b"a" * 64 + b" 123", "b" * 64)
+
+
+def test_pending_result_preserves_reference_and_separate_intervals(tmp_path, monkeypatch):
+    with exclusive_epoch(tmp_path) as run:
+        args = evidence(run)
+        ticket = reserve_attempt(run, *args)
+        database = restore_duration(b"b" * 64 + b" 123", args[2]["archive_sha256"])
+        monkeypatch.setattr("finrecover.allocation.time.monotonic_ns", lambda: 1500)
+        assert sealed_result(ticket, run, *args, 1000, database) == {
+            **json.loads(ticket),
+            "status": "restored_pending_verification",
+            "database_restore_ns": 123,
+            "restore_total_ns": 500,
+        }
+        for invalid in (0, -1, True, 501):
+            with pytest.raises(OperationError):
+                sealed_result(ticket, run, *args, 1000, invalid)
+        (run / "attempt.json").unlink()
+        with pytest.raises(OperationError):
+            sealed_result(ticket, run, *args, 1000, database)
+
+
+def test_interrupted_result_has_no_verifier_reference_or_inferred_duration():
+    assert interrupted_result("a" * 32) == {
+        "restore_id": "a" * 32,
+        "status": "indeterminate",
+        "database_restore_ns": None,
+        "restore_total_ns": None,
+    }
+    with pytest.raises(OperationError):
+        interrupted_result("invalid")
