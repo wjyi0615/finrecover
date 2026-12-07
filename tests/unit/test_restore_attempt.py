@@ -1,7 +1,9 @@
 import json
 import os
+import socket
 import stat
 import subprocess
+from unittest.mock import Mock
 
 import pytest
 
@@ -10,6 +12,7 @@ from finrecover.allocation import (
     check_attempt,
     exclusive_epoch,
     interrupted_result,
+    receive_duration,
     reserve_attempt,
     restore_attempt,
     restore_duration,
@@ -211,3 +214,47 @@ def test_admission_cannot_restart_or_hide_program_errors(tmp_path):
         with pytest.raises(OperationError):
             begin()
         raise ValueError("unexpected")
+
+
+@pytest.mark.parametrize(
+    "packet", [b"", b"private diagnostic", b"b" * 64 + b" 1", b"a" * 64 + b" " + b"1" * 19 + b"x"]
+)
+def test_unconfirmed_worker_quarantines_after_admission(tmp_path, packet):
+    reader, writer = socket.socketpair()
+    with (
+        reader,
+        writer,
+        pytest.raises(RestoreInterrupted) as caught,
+        restore_attempt(tmp_path) as (run, begin),
+    ):
+        reserve_attempt(run, *evidence(run))
+        begin()
+        writer.sendall(packet)
+        writer.shutdown(socket.SHUT_WR)
+        receive_duration(reader, "a" * 64)
+    assert caught.value.result == {
+        "restore_id": run.name,
+        "status": "indeterminate",
+        "failure_code": "worker_unconfirmed",
+        "database_restore_ns": None,
+        "restore_total_ns": None,
+    }
+    assert "private diagnostic" not in str(caught.value)
+    assert (run / "QUARANTINED").exists()
+    assert (tmp_path / "active").read_text() == run.name
+    with pytest.raises(OperationError), restore_attempt(tmp_path):
+        pytest.fail("unconfirmed completion permitted reuse")
+
+
+@pytest.mark.parametrize(
+    ("error", "code"), [(ConnectionResetError, "worker_unconfirmed"), (TimeoutError, "timeout")]
+)
+def test_worker_disconnect_preserves_timeout_classification(tmp_path, error, code):
+    channel = Mock()
+    channel.recv.side_effect = error("private diagnostic")
+    with pytest.raises(RestoreInterrupted) as caught, restore_attempt(tmp_path) as (_, begin):
+        begin()
+        receive_duration(channel, "a" * 64)
+    assert caught.value.result["failure_code"] == code
+    assert caught.value.result["status"] == "indeterminate"
+    assert "private diagnostic" not in str(caught.value)
