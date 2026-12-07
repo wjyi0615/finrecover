@@ -11,6 +11,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
+INTERRUPTIONS = ("before_timeout", "before_cancel", "during_timeout", "during_cancel")
+
 
 def run(*args, timeout=30):
     return subprocess.check_output(args, timeout=timeout, text=True).strip()
@@ -27,7 +29,7 @@ def primary(container, cutoff, control):
     sys.exit(75)
 
 
-def fence(container, cutoff, armed):
+def fence(container, cutoff, armed, expected_exit="0"):
     # Never wait on the controller or a fault marker to initiate termination.
     try:
         armed.set()
@@ -40,9 +42,9 @@ def fence(container, cutoff, armed):
         if status != "137" or time.monotonic() >= cutoff + 10:
             raise RuntimeError("Could not confirm termination within the trial margin.") from None
         return "fallback"
-    if status not in ("0", "137") or time.monotonic() >= cutoff:
+    if status not in (expected_exit, "137") or time.monotonic() >= cutoff:
         raise RuntimeError("Unexpected authority outcome.")
-    return "finished" if status == "0" else "primary"
+    return "finished" if status == expected_exit else "primary"
 
 
 def stop_guard(guard, cutoff):
@@ -144,10 +146,12 @@ def supervise(authority, root, case, compose, worker):
     guard = ctx.Process(target=primary, args=(authority, cutoff, child))
     guard.start()
     child.close()
+    controlled = case in ("complete", "private", *INTERRUPTIONS)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             armed = Event()
-            observer = pool.submit(fence, authority, cutoff + 10, armed)
+            expected_exit = "1" if case in INTERRUPTIONS else "0"
+            observer = pool.submit(fence, authority, cutoff + 10, armed, expected_exit)
             if not control.poll(3) or control.recv_bytes() != b"armed":
                 raise RuntimeError("Primary guard unavailable.")
             if not armed.wait(3) or not guard.is_alive() or observer.done():
@@ -155,7 +159,7 @@ def supervise(authority, root, case, compose, worker):
             run("docker", "exec", authority, "touch", root + "/armed", timeout=3)
             if case == "private":
                 check_private_route(compose, authority, worker, root)
-            elif case != "complete":
+            elif not controlled:
                 suspend(authority, root, cutoff)
                 interrupt_guard(guard, case, cutoff)
             outcome = observer.result(timeout=46)
@@ -163,12 +167,12 @@ def supervise(authority, root, case, compose, worker):
                 if outcome != "fallback":
                     raise RuntimeError("Fallback termination was not confirmed.")
                 return
-            if case in ("complete", "private"):
+            if controlled:
                 if outcome != "finished" or time.monotonic() >= cutoff:
                     raise RuntimeError("Missing or late completion.")
                 control.send_bytes(b"finished")
             guard.join(5)
-            expected = ("finished", 0) if case in ("complete", "private") else ("primary", 75)
+            expected = ("finished", 0) if controlled else ("primary", 75)
             if (outcome, guard.exitcode) != expected:
                 raise RuntimeError("Independent deadline outcome mismatch.")
     finally:
@@ -217,17 +221,39 @@ def trial(project, case):
         supervise(authority, root, case, compose, worker)
         status = run("docker", "wait", worker, timeout=10)
         expected = {"restore": "72", "guard_dead": "72", "lost_ack": "73"}
+        if case in INTERRUPTIONS:
+            expected[case] = "80"
         if status != expected.get(case, "0"):
             raise RuntimeError("Unexpected worker outcome.")
         if case not in ("complete", "private"):
             report = json.loads(run(*compose, "--rm", "drill", "restart", case))
-            if not re.fullmatch("[a-f0-9]{32}", report.pop("restore_id")) or report != {
+            restore_id = report.pop("restore_id")
+            if not re.fullmatch("[a-f0-9]{32}", restore_id) or report != {
                 "status": "indeterminate",
                 "database_restore_ns": None,
                 "restore_total_ns": None,
             }:
                 raise RuntimeError("Interrupted attempt claimed a confirmed outcome or timing.")
-            print(f"PASS {case} indeterminate without confirmed timings", flush=True)
+            if case in INTERRUPTIONS:
+                lines = run("docker", "logs", "--tail", "2", authority).splitlines()
+                expected_status = "failed" if case.startswith("before_") else "indeterminate"
+                reason = "cancelled" if case.endswith("_cancel") else "timeout"
+                if (
+                    len(lines) != 2
+                    or lines[0] != f"INTERRUPT {case}"
+                    or json.loads(lines[1])
+                    != {
+                        "restore_id": restore_id,
+                        "status": expected_status,
+                        "failure_code": reason,
+                        "database_restore_ns": None,
+                        "restore_total_ns": None,
+                    }
+                ):
+                    raise RuntimeError("Live interruption classification mismatch.")
+                print(f"PASS {case} live {expected_status}, restart indeterminate", flush=True)
+            else:
+                print(f"PASS {case} indeterminate without confirmed timings", flush=True)
         print(f"PASS enrolled drill {case}", flush=True)
     finally:
         # Only report code locations from the disposable fixture.
@@ -245,5 +271,13 @@ def trial(project, case):
 
 
 if __name__ == "__main__":
-    for case in ("complete", "restore", "verify", "guard_dead", "lost_ack", "private"):
+    for case in (
+        "complete",
+        "restore",
+        "verify",
+        "guard_dead",
+        "lost_ack",
+        "private",
+        *INTERRUPTIONS,
+    ):
         trial(sys.argv[1], case)

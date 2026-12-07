@@ -17,7 +17,7 @@ from pathlib import Path
 from finrecover.backup import private_directory, tool_environment
 from finrecover.enrollment import STATE, authority_check, worker_check
 from finrecover.issuance import authenticated_copy, check_directory_chain
-from finrecover.process import OperationError, run_tool
+from finrecover.process import OperationError, ToolTimeout, run_tool
 from finrecover.profile import _check_tool
 
 
@@ -163,6 +163,36 @@ def interrupted_result(restore_id):
     }
 
 
+class RestoreInterrupted(OperationError):
+    def __init__(self, result):
+        super().__init__("Restore interrupted. Keep the allocation quarantined.")
+        self.result = result
+
+
+@contextmanager
+def restore_attempt(root):
+    """Only this live epoch can establish that loader admission never began."""
+    admission_started = False
+
+    def begin_admission():
+        nonlocal admission_started
+        require(not admission_started)
+        admission_started = True
+
+    with exclusive_epoch(root) as run:
+        try:
+            yield run, begin_admission
+        except (KeyboardInterrupt, TimeoutError, subprocess.TimeoutExpired, ToolTimeout) as error:
+            result = interrupted_result(run.name)
+            result["failure_code"] = (
+                "cancelled" if isinstance(error, KeyboardInterrupt) else "timeout"
+            )
+            if not admission_started:
+                result["status"] = "failed"
+            # Propagate through exclusive_epoch so its active marker survives.
+            raise RestoreInterrupted(result) from None
+
+
 class ClosedCluster:
     """Own only the foreground postmaster started in a new private epoch."""
 
@@ -195,7 +225,8 @@ class ClosedCluster:
 
     def remaining(self):
         seconds = self.deadline - time.monotonic()
-        require(seconds > 0)
+        if seconds <= 0:
+            raise ToolTimeout("Allocation deadline expired. Keep the run quarantined.")
         return min(seconds, 30)
 
     def route(self):

@@ -128,7 +128,7 @@ closed again. The cluster stops and remains quarantined.
 Before admission the harness arms a host guard and a separate observer. The
 guard terminates the authority container at 25 seconds. The observer requires
 confirmation by 35 seconds or attempts termination itself with another 10
-seconds for confirmation. The harness exercises four interruptions.
+seconds for confirmation. The harness exercises four authority suspensions.
 
 | Suspended authority | Required observation |
 | --- | --- |
@@ -196,6 +196,24 @@ waiting for a verification request, verification and disposal. Neither
 interval measures service RTO. The worker reports its own duration over the
 authenticated socket. The authority rejects missing, malformed, mismatched
 or impossible measurements. No cross-process clock subtraction is needed.
+
+For a timeout or cancellation observed by the live authority, the result
+includes the restore ID and a fixed `failure_code` of `timeout` or `cancelled`.
+The authority exits unsuccessfully, leaves both durations null and supplies
+no verification reference. Classification depends on the last certain fact.
+
+| Evidence | Status |
+| --- | --- |
+| The original authority knows it never began opening loader access | `failed` |
+| Admission changes may have begun, even if login is closed again | `indeterminate` |
+| Only quarantine evidence survives | `indeterminate` |
+
+The boundary precedes the first peer or grant change. A failure at that
+point can race a server-side change. A pre-admission failure says nothing
+about disposal of the fresh cluster. Both paths retain quarantine and
+block automatic reuse. The Compose drill exercises a socket timeout and
+SIGINT before admission and again with a real loader transaction waiting
+on a catalog lock. It checks the live report separately from restart denial.
 
 If the authority dies it cannot send a final result. The interrupted Compose
 drill reports `indeterminate` during quarantine inspection, with only the
