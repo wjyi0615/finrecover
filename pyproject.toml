@@ -31,7 +31,7 @@ dev = ["pytest>=8,<10", "ruff>=0.11,<1", "pip-audit>=2.9,<3"]
 packages = ["src/finrecover"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/finrecover", "tests", "pyproject.toml", "README.md", "LICENSE"]
+include = ["src/finrecover", "tests", "demo", ".dockerignore", "uv.lock", "pyproject.toml", "README.md", "LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

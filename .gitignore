@@ -34,6 +34,9 @@ tmp/
 
 # Python, build and local tooling
 .venv/
+/.demo-bin/
+/recovery-report.json
+/.recovery-report.*
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -53,6 +56,7 @@ pgpass
 .finrecover-work-v1
 **/work/manifest.json
 !src/finrecover/profile.sql
+!src/finrecover/history_v2.sql
 
 # Private unsigned backup observations
 *.observations.json

@@ -280,7 +280,7 @@ def snapshots(
 
 
 def show_jobs(service: str | None, state_dir: Path | None, limit: int, as_json: bool) -> None:
-    from finrecover.history import HistoryError, read_jobs, valid_service
+    from finrecover.history import RECOVERY_FIELDS, HistoryError, read_jobs, valid_service
 
     command = "status" if service is None else "history"
     if service is not None and not valid_service(service):
@@ -313,8 +313,9 @@ def show_jobs(service: str | None, state_dir: Path | None, limit: int, as_json: 
             "snapshot_id",
             "archive_bytes",
             "archive_sha256",
+            *RECOVERY_FIELDS,
         ):
-            if job[key] is not None:
+            if job.get(key) is not None:
                 typer.echo(f"  {key}={job[key]}")
     if any(job["status"] == "running" for job in jobs):
         typer.echo("Running is the last recorded state. Worker activity is unknown.")

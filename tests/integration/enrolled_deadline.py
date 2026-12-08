@@ -227,6 +227,7 @@ def trial(project, case):
             expected[case] = "80"
         if status != expected.get(case, "0"):
             raise RuntimeError("Unexpected worker outcome.")
+        print(run(*compose, "--rm", owner, "history", case), flush=True)
         if case not in ("complete", "private"):
             report = json.loads(run(*compose, "--rm", "drill", "restart", case))
             restore_id = report.pop("restore_id")

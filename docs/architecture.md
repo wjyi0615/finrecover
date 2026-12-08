@@ -89,9 +89,9 @@ under [ADR 0009](decisions/0009-alpha-admission.md).
   and exports a snapshot. Verification checks the restricted reader and closed
   database instead. Fixed fixture answers remain independent admission checks.
   The comparison cannot open a connection, authorize recovery or publish success.
-* **History.** Preserve backup rows. Record pending verification separately
-  from a verified match. An uncertain commit stays indeterminate even when
-  a later query finds data. A stored ID never grants access or resumes a run.
+* **History.** The disposable authority explicitly migrates its own store
+  and records the load and independent check separately. A stored ID never
+  grants access or resumes a run. See [recovery history](recovery.md#disposable-recovery-history).
 
 Extend the existing drill for each missing outcome. Retain regression tests
 and repeat site-dependent checks on the candidate deployment.
@@ -121,10 +121,11 @@ contract applies regardless of which tool created the resources. See
 The internal history module uses Python sqlite3 on a local POSIX filesystem.
 Backup opens the store and initializes history.sqlite3 before job admission. A short directory flock serializes initialization. A new schema is committed
 in a private staging directory before atomic publication. Each subsequent open
-checks user_version (currently 1) and the expected table and index. Unknown
+checks user_version (1 or 2) and the exact table and index. Unknown
 versions, incompatible objects and unreadable databases produce a fixed error.
-Preserve an invalid store for inspection. A future migration must explicitly
-recognize its input version and commit schema changes and version together.
+Preserve an invalid store for inspection. Ordinary backup still initializes
+v1. Only an explicit internal migration creates v2, as described in
+[ADR 0005](decisions/0005-local-job-history.md#phase-54-decision).
 
 Supply an absolute canonical state path under trusted root/user-owned ancestry.
 The store requires an owner-only 0700 directory and 0600 regular, single-link
@@ -153,7 +154,7 @@ rollback journal format before opening SQLite with `mode=ro`. Keep the header
 check outside any process holding a SQLite transaction on this file. Closing
 a separate file descriptor can release that process's POSIX locks.
 A single indexed query reads committed rows, including one extra row to detect
-truncation. Only validated v1 fields reach the output. No service lock, remote
+truncation. Both versions retain the original backup output fields. No service lock, remote
 probe or reconciliation is needed. See [query semantics](backup.md#query-local-jobs).
 
 ### Backup transaction boundaries

@@ -41,6 +41,7 @@ jobs:
           "$RUNNER_TEMP/finrecover-wheel/bin/finrecover" --help
           test "$("$RUNNER_TEMP/finrecover-wheel/bin/finrecover" --version)" = '0.1.0.dev0'
           "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from importlib.resources import files; assert files("finrecover").joinpath("profile.sql").read_bytes()'
+          "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from finrecover.history import JOBS_V2; assert JOBS_V2'
           "$RUNNER_TEMP/finrecover-wheel/bin/finrecover" init --json
           DATABASE_URL=synthetic-only RECOVERY_DATABASE_URL=synthetic-only \
             RESTIC_REPOSITORY=synthetic-only RESTIC_PASSWORD=synthetic-only \
@@ -91,6 +92,10 @@ jobs:
           persist-credentials: false
       - name: Run disposable Compose integration tests
         run: docker compose -p finrecover-test -f tests/integration/compose.yaml up --build --abort-on-container-exit --exit-code-from tests
+      - name: Run the public synthetic drill and check its report
+        run: |
+          ./demo/run-recovery-drill.sh
+          python3 tests/integration/check_demo.py
       - name: Qualify closed allocation offline and check separate identity
         run: |
           bash tests/integration/enrollment.sh finrecover-test

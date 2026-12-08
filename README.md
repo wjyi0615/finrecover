@@ -2,6 +2,22 @@
 
 **Don't just back up. Be ready to recover.**
 
+### Try a recovery drill on one machine
+
+Start Docker and run this from a checkout. No database, credentials or configuration required.
+
+```sh
+./demo/run-recovery-drill.sh
+cat recovery-report.json
+```
+
+The [synthetic drill](demo/README.md) restores **13 units** from an encrypted
+snapshot, checks the schema and row hashes, and confirms the source still has
+**20 units** after a later delivery. It accepts no external backup or target.
+The guide also covers native macOS setup without Docker.
+
+### Product status
+
 Lightweight, self-hosted, agentless-first infrastructure operations, focused on
 recovery readiness. FinRecover aims to connect PostgreSQL tools and Restic into
 one auditable backup and isolated recovery workflow without changing application code.

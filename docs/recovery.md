@@ -294,6 +294,27 @@ Endpoint checks cannot prove continuous protection against a privileged
 attacker. Track deployment evidence in
 [#46](https://github.com/wjyi0615/finrecover/issues/46).
 
+### Disposable recovery history
+
+Each disposable authority uses a private trial database. The installed
+`history SERVICE` and `status` readers understand both schema versions.
+No trial rows are imported into operator state. No installed command can
+start recovery. See [ADR 0005](decisions/0005-local-job-history.md#phase-54-decision).
+
+| Commit | Evidence and boundary |
+| --- | --- |
+| Restore running | After authenticated reservation and before loader admission. Record the signed backup ID, snapshot, archive digest, restore ID and a one-way allocation reference. |
+| Restored pending verification | After load acknowledgement and live seal checks. Record both restore intervals before handing off. This remains the historical load outcome even after a later check. |
+| Verify running | After authenticating the request and matching the live attempt. Commit a new job linked to the pending load, then recheck isolation before comparison. |
+| Verified | After comparison, reader completion, shutdown and final binding checks. Commit the verification interval before replying. Delivery can still fail. |
+| Failed or indeterminate | A proven pre-admission interruption or a comparison mismatch can fail definitively. Lost completion after possible admission remains indeterminate. No confirmed durations are inferred. |
+
+SQLite transactions never span external work. A failed write stops progress
+and withholds success. The last committed row may remain running after a crash
+or failed terminal write. Neither a pending load nor a verified observation
+permits adoption, automatic retry or access. The live authority and independent
+expiry remain mandatory. Backup reconciliation ignores recovery rows.
+
 ## Admission decision for Phase 5.2
 
 The [revised decision](decisions/0009-alpha-admission.md) allows work on

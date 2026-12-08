@@ -184,3 +184,29 @@ def test_exclusive_writer_returns_bounded_safe_error(state):
         db.execute("BEGIN EXCLUSIVE")
         run(state, "status", "--json", code=1)
         db.rollback()
+
+
+def test_recovery_queries_across_processes_and_safe_errors(state):
+    restore, ref = "b" * 32, "e" * 64
+    with open_history(state) as store:
+        store.migrate_recovery()
+        store.start_restore("demo", restore, "a" * 32, "c" * 64, "d" * 64, ref)
+        store.finish_recovery(
+            restore, "restored_pending_verification", database_restore_ns=11, restore_total_ns=25
+        )
+        verify = store.start_verify(restore, ref)
+    assert "Worker activity is unknown" in run(state, "status")
+    with open_history(state) as store:
+        store.finish_recovery(verify, "verified", verification_ns=42)
+    jobs = run(state, "history", "demo", "--json")["jobs"]
+    assert [job["operation"] for job in jobs] == ["verify", "restore"]
+    assert jobs[0]["job_id"] == verify and jobs[0]["restore_id"] == restore
+    assert jobs[0]["allocation_ref"] == ref and jobs[0]["verification_ns"] == 42
+    assert jobs[1]["database_restore_ns"] == 11 and jobs[1]["restore_total_ns"] == 25
+    assert run(state, "status", "--json")["jobs"] == jobs[:1]
+    assert "verification_ns=42" in run(state, "history", "demo")
+    run(state, "history", "invalid!", "--json", code=2)
+    with closing(sqlite3.connect(state / "history.sqlite3")) as db, db:
+        db.execute("PRAGMA ignore_check_constraints=ON")
+        db.execute("UPDATE jobs SET allocation_ref='private-canary'")
+    run(state, "status", "--json", code=1)

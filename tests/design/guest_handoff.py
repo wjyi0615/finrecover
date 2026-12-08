@@ -19,6 +19,7 @@ CASES = (
     "substituted",
     "changed_attempt",
     "changed_rows",
+    "busy_history",
 )
 LIMIT = 1024
 

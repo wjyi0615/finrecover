@@ -11,7 +11,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from enrolled_drill import scalar
+from enrolled_drill import check_trial_history, scalar
 from fence_namespace import client_env, interrupted_run, restart, until
 from guest_drill import HANDOFF_FAILURES, SEALED, drill, integrated, prepare_guest
 
@@ -201,6 +201,7 @@ def second_boot(machine, boot):
 def check_restart(root):
     original = interrupted_run(root)
     if root != ROOT:
+        check_trial_history(root.parent)
         attempt = json.loads((original / "attempt.json").read_bytes())
         if attempt["restore_id"] != original.name:
             raise RuntimeError("Interrupted restore identity changed across reboot.")

@@ -40,10 +40,45 @@ JOBS = """CREATE TABLE jobs (
     CHECK ((status IN ('failed','interrupted')) = (failure_code IS NOT NULL))
 )"""
 INDEX = "CREATE INDEX jobs_service_time ON jobs(service, started_at, job_id)"
+JOBS_V2 = Path(__file__).with_name("history_v2.sql").read_text(encoding="utf-8").strip()
+BACKUP_FIELDS = (
+    "job_id",
+    "service",
+    "operation",
+    "status",
+    "started_at",
+    "finished_at",
+    "elapsed_ms",
+    "snapshot_id",
+    "archive_bytes",
+    "archive_sha256",
+    "failure_code",
+)
+RECOVERY_FIELDS = (
+    "backup_id",
+    "restore_id",
+    "allocation_ref",
+    "database_restore_ns",
+    "restore_total_ns",
+    "verification_ns",
+)
 
 
 class HistoryError(Exception):
     """Safe local history diagnostic."""
+
+
+def _schema(db):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (1, 2):
+        raise HistoryError("Unsupported history schema version.")
+    objects = db.execute(
+        "SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type,name"
+    ).fetchall()
+    table = JOBS if version == 1 else JOBS_V2
+    if objects != [("index", "jobs_service_time", INDEX), ("table", "jobs", table)]:
+        raise HistoryError("Unrecognized history schema.")
+    return version
 
 
 def _private_file(path: Path) -> bool:
@@ -125,13 +160,10 @@ def _connect(state: Path, *, read_only: bool = False) -> sqlite3.Connection:
         try:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA temp_store=MEMORY")
-            if db.execute("PRAGMA user_version").fetchone() != (1,):
-                raise HistoryError("Unsupported history schema version.")
-            objects = db.execute(
-                "SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type,name"
-            ).fetchall()
-            if objects != [("index", "jobs_service_time", INDEX), ("table", "jobs", JOBS)]:
-                raise HistoryError("Unrecognized history schema.")
+            db.execute("PRAGMA foreign_keys=ON")
+            with db:
+                db.execute("BEGIN")
+                _schema(db)
             if db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
                 raise HistoryError("Unsupported history journal mode.")
             return db
@@ -197,6 +229,131 @@ class History:
     def __init__(self, db: sqlite3.Connection):
         self._db = db
 
+    def migrate_recovery(self) -> None:
+        """Opt in explicitly. A failed copy leaves the entire v1 store intact."""
+        db = self._db
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if _schema(db) == 2:
+                    return
+                # Never copy unbounded or unvalidated legacy text into the new table.
+                previous = db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4096)
+                cursor = db.execute("SELECT * FROM jobs")
+                cursor.row_factory = sqlite3.Row
+                try:
+                    for row in cursor:
+                        _public_job(row)
+                finally:
+                    db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, previous)
+                db.execute("ALTER TABLE jobs RENAME TO backup_v1")
+                db.execute(JOBS_V2)
+                columns = ",".join(BACKUP_FIELDS)
+                db.execute(f"INSERT INTO jobs({columns}) SELECT {columns} FROM backup_v1")
+                db.execute("DROP TABLE backup_v1")
+                db.execute(INDEX)
+                db.execute("PRAGMA user_version=2")
+                _schema(db)
+        except sqlite3.Error:
+            raise HistoryError("Cannot migrate local job history.") from None
+
+    def start_restore(
+        self, service, restore_id, backup_id, snapshot_id, archive_sha256, allocation_ref
+    ) -> None:
+        _validate_link(service, restore_id, backup_id, snapshot_id, archive_sha256, allocation_ref)
+        try:
+            with self._db:
+                self._db.execute("BEGIN IMMEDIATE")
+                # A separate recovery host may lack the producer's local backup row.
+                # If present it must describe the same artifact. It grants no access.
+                backup = self._db.execute(
+                    "SELECT operation,service,status,snapshot_id,archive_sha256 "
+                    "FROM jobs WHERE job_id=?",
+                    (backup_id,),
+                ).fetchone()
+                if backup is not None and backup != (
+                    "backup",
+                    service,
+                    "succeeded",
+                    snapshot_id,
+                    archive_sha256,
+                ):
+                    raise HistoryError("Local backup conflicts with recovery evidence.")
+                self._db.execute(
+                    "INSERT INTO jobs(job_id,service,operation,status,started_at,restore_id,"
+                    "backup_id,snapshot_id,archive_sha256,allocation_ref) "
+                    "VALUES(?,?,'restore','running',?,?,?,?,?,?)",
+                    (
+                        restore_id,
+                        service,
+                        datetime.now(UTC).isoformat(),
+                        restore_id,
+                        backup_id,
+                        snapshot_id,
+                        archive_sha256,
+                        allocation_ref,
+                    ),
+                )
+        except sqlite3.Error:
+            raise HistoryError("Cannot record restore start.") from None
+
+    def start_verify(self, restore_id, allocation_ref) -> str:
+        """Link one check to its recorded load. Callers must authenticate the live target."""
+        if not _hex(restore_id, 32) or not _hex(allocation_ref, 64):
+            raise HistoryError("Invalid verification reference.")
+        job_id = uuid.uuid4().hex
+        try:
+            with self._db:
+                result = self._db.execute(
+                    "INSERT INTO jobs(job_id,service,operation,status,started_at,restore_id,"
+                    "backup_id,snapshot_id,archive_sha256,allocation_ref) "
+                    "SELECT ?,service,'verify','running',?,restore_id,backup_id,snapshot_id,"
+                    "archive_sha256,allocation_ref FROM jobs WHERE job_id=? AND allocation_ref=? "
+                    "AND operation='restore' AND status='restored_pending_verification'",
+                    (job_id, datetime.now(UTC).isoformat(), restore_id, allocation_ref),
+                )
+                if result.rowcount != 1:
+                    raise HistoryError("No matching recorded restore.")
+        except sqlite3.Error:
+            raise HistoryError("Cannot record verification start.") from None
+        return job_id
+
+    def finish_recovery(
+        self,
+        job_id,
+        status,
+        *,
+        database_restore_ns=None,
+        restore_total_ns=None,
+        verification_ns=None,
+        failure_code=None,
+    ) -> None:
+        if not _hex(job_id, 32) or status == "running":
+            raise HistoryError("Invalid recovery transition.")
+        _validate_outcome(
+            status, database_restore_ns, restore_total_ns, verification_ns, failure_code
+        )
+        try:
+            with self._db:
+                result = self._db.execute(
+                    "UPDATE jobs SET status=?,finished_at=?,database_restore_ns=?,"
+                    "restore_total_ns=?,verification_ns=?,failure_code=? "
+                    "WHERE job_id=? AND operation IN ('restore','verify') AND status='running'",
+                    (
+                        status,
+                        datetime.now(UTC).isoformat(),
+                        database_restore_ns,
+                        restore_total_ns,
+                        verification_ns,
+                        failure_code,
+                        job_id,
+                    ),
+                )
+                if result.rowcount != 1:
+                    raise HistoryError("Recovery job is missing or already finished.")
+        except sqlite3.Error:
+            raise HistoryError("Cannot record recovery completion.") from None
+
     def pending_backup(self, service: str) -> str | None:
         """Read under the service lock. Multiple unfinished jobs are ambiguous."""
         try:
@@ -252,7 +409,7 @@ class History:
                 result = self._db.execute(
                     "UPDATE jobs SET status=?, finished_at=?, elapsed_ms=?, snapshot_id=?, "
                     "archive_bytes=?, archive_sha256=?, failure_code=? "
-                    "WHERE job_id=? AND status='running'",
+                    "WHERE job_id=? AND operation='backup' AND status='running'",
                     (
                         status,
                         datetime.now(UTC).isoformat(),
@@ -279,15 +436,88 @@ def _utc_timestamp(value: object) -> bool:
         return False
 
 
+def _validate_link(service, restore_id, backup_id, snapshot_id, archive_sha256, allocation_ref):
+    if not (
+        valid_service(service)
+        and _hex(restore_id, 32)
+        and _hex(backup_id, 32)
+        and backup_id != restore_id
+        and _hex(snapshot_id, 64)
+        and _hex(archive_sha256, 64)
+        and _hex(allocation_ref, 64)
+    ):
+        raise HistoryError("Invalid recovery reference.")
+
+
+def _validate_outcome(status, database, total, verification, failure):
+    if status == "restored_pending_verification":
+        valid = (
+            _integer(database, 1)
+            and _integer(total, database)
+            and verification is None
+            and failure is None
+        )
+    elif status == "verified":
+        valid = _integer(verification, 1) and database is None and total is None and failure is None
+    else:
+        valid = (
+            database is None
+            and total is None
+            and verification is None
+            and (
+                (status == "running" and failure is None)
+                or (status == "failed" and failure in ("timeout", "cancelled", "mismatch"))
+                or (
+                    status == "indeterminate"
+                    and failure in ("timeout", "cancelled", "worker_unconfirmed", "outcome_unknown")
+                )
+            )
+        )
+    if not valid:
+        raise HistoryError("Invalid recovery outcome.")
+
+
 def _public_job(row: sqlite3.Row) -> dict:
     # Recheck stored values before display, including unconstrained timestamp text.
     if not (
         _hex(row["job_id"], 32)
         and valid_service(row["service"])
-        and row["operation"] == "backup"
+        and row["operation"] in ("backup", "restore", "verify")
         and _utc_timestamp(row["started_at"])
     ):
         raise HistoryError("Invalid stored job.")
+    if row["operation"] != "backup":
+        _validate_link(
+            row["service"],
+            row["restore_id"],
+            row["backup_id"],
+            row["snapshot_id"],
+            row["archive_sha256"],
+            row["allocation_ref"],
+        )
+        status = row["status"]
+        restore = row["operation"] == "restore"
+        if (
+            restore != (row["job_id"] == row["restore_id"])
+            or row["job_id"] == row["backup_id"]
+            or row["archive_bytes"] is not None
+            or row["elapsed_ms"] is not None
+            or (restore and status == "verified")
+            or (not restore and status == "restored_pending_verification")
+            or (restore and row["failure_code"] == "mismatch")
+            or (not restore and row["failure_code"] == "worker_unconfirmed")
+            or (status == "running" and row["finished_at"] is not None)
+            or (status != "running" and not _utc_timestamp(row["finished_at"]))
+        ):
+            raise HistoryError("Invalid stored recovery job.")
+        _validate_outcome(
+            status,
+            row["database_restore_ns"],
+            row["restore_total_ns"],
+            row["verification_ns"],
+            row["failure_code"],
+        )
+        return {key: row[key] for key in (*BACKUP_FIELDS, *RECOVERY_FIELDS)}
     if row["status"] == "running":
         if any(
             row[key] is not None
@@ -313,28 +543,21 @@ def _public_job(row: sqlite3.Row) -> dict:
             row["archive_sha256"],
             row["failure_code"],
         )
-    return dict(row)
+    return {key: row[key] for key in BACKUP_FIELDS}
 
 
 def read_jobs(state: Path, service: str | None, limit: int) -> tuple[list[dict], bool]:
     """List recent jobs for one service, or the latest recorded job per service."""
     if not _integer(limit, 1) or limit > MAX_RESULTS:
         raise HistoryError("Invalid history limit.")
-    columns = (
-        "job_id, service, operation, status, started_at, finished_at, elapsed_ms, "
-        "snapshot_id, archive_bytes, archive_sha256, failure_code"
-    )
     if service is not None:
         if not valid_service(service):
             raise HistoryError("Invalid service name.")
-        sql = (
-            f"SELECT {columns} FROM jobs WHERE service=? "
-            "ORDER BY started_at DESC, job_id DESC LIMIT ?"
-        )
+        sql = "SELECT * FROM jobs WHERE service=? ORDER BY started_at DESC, job_id DESC LIMIT ?"
         params = (service, limit + 1)
     else:
         # Restrict the distinct service list before looking up each winner by index.
-        sql = f"""SELECT {columns} FROM jobs WHERE job_id IN (
+        sql = """SELECT * FROM jobs WHERE job_id IN (
             SELECT (SELECT job_id FROM jobs WHERE service=s.service
                     ORDER BY started_at DESC, job_id DESC LIMIT 1)
             FROM (SELECT DISTINCT service FROM jobs ORDER BY service LIMIT ?) AS s
@@ -342,7 +565,7 @@ def read_jobs(state: Path, service: str | None, limit: int) -> tuple[list[dict],
         params = (limit + 1,)
     try:
         with closing(_connect(state, read_only=True)) as db:
-            # Valid v1 rows fit comfortably in 1 KiB. Bound malformed text before decoding.
+            # Bound malformed text before decoding either supported version.
             db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4096)
             db.row_factory = sqlite3.Row
             rows = db.execute(sql, params).fetchall()
