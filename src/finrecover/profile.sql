@@ -1,4 +1,9 @@
--- Run only on a trusted PostgreSQL 15 producer during a maintenance window.
+-- Both paths require the same closed object inventory. Only the producer
+-- locks tables and exports a snapshot. The verifier already holds its reader.
+\if :sealed_reader
+SET LOCAL search_path = pg_catalog;
+SET LOCAL row_security = off;
+\else
 -- Lock first, then inspect and export in ONE read-committed statement.
 BEGIN ISOLATION LEVEL READ COMMITTED;
 SET LOCAL search_path = pg_catalog;
@@ -6,6 +11,7 @@ SELECT format('LOCK TABLE ONLY public.%I IN SHARE MODE NOWAIT', relname)
 FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
   AND relname COLLATE "C" ~ '^[a-z][a-z0-9_]*$' ORDER BY oid
 \gexec
+\endif
 
 WITH tables AS (
  SELECT c.oid, c.relname, c.reltype, t.typarray, k.oid AS constraint_id,
@@ -20,7 +26,16 @@ WITH tables AS (
  WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
    AND c.relpersistence = 'p' AND c.relam = (SELECT oid FROM pg_am WHERE amname='heap')
    AND NOT (c.relispartition OR c.relrowsecurity OR c.relforcerowsecurity)
-   AND c.reloptions IS NULL AND c.reltablespace = 0 AND c.relacl IS NULL
+   AND c.reloptions IS NULL AND c.reltablespace = 0
+\if :sealed_reader
+   AND c.relowner <> current_user::regrole
+   AND has_table_privilege(c.oid, 'SELECT')
+   AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) acl WHERE acl.grantee <> c.relowner
+       AND (acl.grantee <> current_user::regrole OR acl.privilege_type <> 'SELECT'
+            OR acl.is_grantable))
+\else
+   AND c.relacl IS NULL
+\endif
    AND k.convalidated AND NOT k.condeferrable AND a.attnotnull
    AND i.indisprimary AND i.indisunique AND i.indisvalid AND i.indisready AND i.indislive
    AND i.indnatts = 1 AND i.indkey[0] = a.attnum AND i.indoption[0] = 0
@@ -28,9 +43,19 @@ WITH tables AS (
    AND idx.reltablespace = 0 AND idx.relname = k.conname
    AND idx.relam = (SELECT oid FROM pg_am WHERE amname='btree')
    AND op.opcnamespace = 'pg_catalog'::regnamespace AND op.opcname = 'int4_ops'
+\if :sealed_reader
+   AND current_user = 'verifier' AND session_user = current_user
+   AND EXISTS (SELECT FROM pg_roles r WHERE r.rolname=current_user
+               AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
+                        OR r.rolbypassrls)
+               AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid))
+   AND current_setting('transaction_read_only') = 'on'
+   AND current_setting('transaction_isolation') = 'repeatable read'
+\else
    AND EXISTS (SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND relation=c.oid
                AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
                AND mode='ShareLock' AND granted)
+\endif
 ), cols AS (
  SELECT a.* FROM pg_attribute a JOIN tables t ON t.oid=a.attrelid WHERE a.attnum>0
 ), expected_deps AS (
@@ -48,10 +73,18 @@ WITH tables AS (
  SELECT classid,objid,objsubid,refclassid,refobjid,refobjsubid,deptype::text
  FROM pg_depend WHERE objid>=16384 OR refobjid>=16384
 )
-SELECT json_build_array(pg_export_snapshot(), json_agg(json_build_array(
+SELECT json_build_array(
+\if :sealed_reader
+ NULL,
+\else
+ pg_export_snapshot(),
+\endif
+ json_agg(json_build_array(
  relname, conname, pk, (SELECT json_agg(json_build_array(attname,attnotnull) ORDER BY attnum)
                         FROM cols WHERE attrelid=t.oid)) ORDER BY t.oid),
-\if :capture_identity
+\if :sealed_reader
+ (SELECT oid::bigint FROM pg_database WHERE datname=current_database() AND NOT datallowconn)
+\elif :capture_identity
  (SELECT json_build_object('system_id', system_identifier::text,
                            'database_oid', d.oid::bigint, 'database_name', d.datname)
   FROM pg_control_system(), pg_database d WHERE d.datname=current_database())

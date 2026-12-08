@@ -26,12 +26,15 @@ def identifier(value):
     return value
 
 
-def catalog(raw):
+def catalog(raw, *, sealed_oid=None):
     try:
         payload = json.loads(raw)
         require(isinstance(payload, list))
         snapshot, rows, source = payload
-        require(isinstance(snapshot, str) and SNAPSHOT.fullmatch(snapshot))
+        if sealed_oid is None:
+            require(isinstance(snapshot, str) and SNAPSHOT.fullmatch(snapshot))
+        else:
+            require(snapshot is None and type(source) is int and source == sealed_oid)
         require(isinstance(rows, list) and rows)
         tables = {}
         for row in rows:
@@ -51,19 +54,31 @@ def catalog(raw):
         raise OperationError(ERROR) from None
 
 
-def _read_catalog(process, timeout):
-    deadline = time.monotonic() + timeout
-    data = bytearray()
+def response_chunks(process, deadline):
+    """Read one psql response. Neither catalog JSON nor integer COPY ends in END."""
+    tail = b""
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
-        while not data.endswith(b"END\n"):
+        while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not selector.select(remaining):
                 raise ToolTimeout("Profile inspection timed out.")
             chunk = os.read(process.stdout.fileno(), 65536)
-            require(chunk and len(data) + len(chunk) <= MAX_METADATA)
-            data.extend(chunk)
-    return catalog(data[:-4])
+            require(chunk)
+            data = tail + chunk
+            if data.endswith(b"END\n"):
+                yield data[:-4]
+                return
+            yield data[:-4]
+            tail = data[-4:]
+
+
+def read_catalog(process, deadline, *, sealed_oid=None):
+    data = bytearray()
+    for chunk in response_chunks(process, deadline):
+        require(len(data) + len(chunk) <= MAX_METADATA)
+        data.extend(chunk)
+    return catalog(data, sealed_oid=sealed_oid)
 
 
 @contextmanager
@@ -76,6 +91,8 @@ def capture_catalog(env, work, timeout, lock_fd, *, capture_identity=False):
             "-XqAtw",
             "-v",
             "ON_ERROR_STOP=1",
+            "-v",
+            "sealed_reader=false",
             "-v",
             f"capture_identity={int(capture_identity)}",
             "-f",
@@ -95,7 +112,7 @@ def capture_catalog(env, work, timeout, lock_fd, *, capture_identity=False):
         stderr=subprocess.DEVNULL,
     ) as process:
         try:
-            yield _read_catalog(process, timeout)
+            yield read_catalog(process, time.monotonic() + timeout)
             output, _ = process.communicate(b"SELECT 1; ROLLBACK;\n", timeout=timeout)
             require(process.returncode == 0 and output == b"1\n")
         except subprocess.TimeoutExpired:

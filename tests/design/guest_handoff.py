@@ -7,10 +7,19 @@ import sys
 import time
 from contextlib import contextmanager
 
+from finrecover.artifact import strict_json
 from finrecover.enrollment import _peer
 from finrecover.process import OperationError
 
-CASES = ("handoff", "sealed", "expired", "lost_owner", "substituted", "changed_attempt")
+CASES = (
+    "handoff",
+    "sealed",
+    "expired",
+    "lost_owner",
+    "substituted",
+    "changed_attempt",
+    "changed_rows",
+)
 LIMIT = 1024
 
 
@@ -75,10 +84,19 @@ def request(root):
             sys.exit(76)
         _peer(peer, identity("postgres"))
         peer.sendall(packet)
-        result = peer.recv(32)
+        result = peer.recv(LIMIT + 1)
         if result == b"denied":
             sys.exit(75)
         if not result:
             sys.exit(77)  # Authority closed without confirming verification.
-        if result != b"verified":
+        if len(result) > LIMIT:
+            raise RuntimeError("Oversized verification outcome.")
+        report = strict_json(result)
+        elapsed = report.get("verification_ns") if isinstance(report, dict) else None
+        if (
+            type(elapsed) is not int
+            or elapsed <= 0
+            or report != dict(strict_json(packet), status="verified", verification_ns=elapsed)
+        ):
             raise RuntimeError("Verification outcome unknown.")
+        print(f"FINRECOVER_VERIFY_NS {elapsed}", flush=True)

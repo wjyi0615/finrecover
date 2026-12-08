@@ -83,9 +83,12 @@ under [ADR 0009](decisions/0009-alpha-admission.md).
 * **Restore.** Reuse the open artifact, signed evidence and exclusive epoch.
   Bind the attempt to that evidence and live target before handing the file
   to the loader. The same snapshot can have multiple distinct attempts.
-* **Verify.** Keep the sealed reader. Reuse the schema and digest conventions
-  in `observations.py` to compare independently read data with signed
-  expectations. Keep fixed fixture answers as independent test assertions.
+* **Verify.** The disposable authority passes its existing sealed reader to
+  `verification.verify_tables`. Capture and verification share the object
+  inventory, ordered COPY query and row digest. Only capture locks tables
+  and exports a snapshot. Verification checks the restricted reader and closed
+  database instead. Fixed fixture answers remain independent admission checks.
+  The comparison cannot open a connection, authorize recovery or publish success.
 * **History.** Preserve backup rows. Record pending verification separately
   from a verified match. An uncertain commit stays indeterminate even when
   a later query finds data. A stored ID never grants access or resumes a run.
