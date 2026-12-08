@@ -6,4 +6,5 @@
 !LICENSE
 !src/**/*.py
 !src/finrecover/profile.sql
+!src/finrecover/history_v2.sql
 !tests/**/*.py

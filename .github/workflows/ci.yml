@@ -41,6 +41,7 @@ jobs:
           "$RUNNER_TEMP/finrecover-wheel/bin/finrecover" --help
           test "$("$RUNNER_TEMP/finrecover-wheel/bin/finrecover" --version)" = '0.1.0.dev0'
           "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from importlib.resources import files; assert files("finrecover").joinpath("profile.sql").read_bytes()'
+          "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from finrecover.history import JOBS_V2; assert JOBS_V2'
           "$RUNNER_TEMP/finrecover-wheel/bin/finrecover" init --json
           DATABASE_URL=synthetic-only RECOVERY_DATABASE_URL=synthetic-only \
             RESTIC_REPOSITORY=synthetic-only RESTIC_PASSWORD=synthetic-only \

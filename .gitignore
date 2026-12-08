@@ -53,6 +53,7 @@ pgpass
 .finrecover-work-v1
 **/work/manifest.json
 !src/finrecover/profile.sql
+!src/finrecover/history_v2.sql
 
 # Private unsigned backup observations
 *.observations.json
