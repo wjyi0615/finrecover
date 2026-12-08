@@ -109,6 +109,7 @@ def boot(work, marker, disk="disk"):
                 stopped = b"FINRECOVER_SUPERVISOR_STOPPED"
                 required = [
                     b"FINRECOVER_SIGNED_DRILL_COMPLETE",
+                    b"PASS history handoff restore=restored_pending_verification verify=verified",
                     b"FINRECOVER_READER_INTERRUPTED",
                     marker.encode(),
                     stopped,
@@ -147,6 +148,9 @@ def boot(work, marker, disk="disk"):
                 lines = log.read_bytes().splitlines()
                 if marker.encode() in lines:
                     if marker == "FINRECOVER_CHANGED_DENIED":
+                        if b"FINRECOVER_HISTORY_BUSY_DENIED" not in lines:
+                            raise RuntimeError("Missing history contention denial.")
+                        print("PASS history contention denied verification", flush=True)
                         if b"FINRECOVER_CHANGED_ROWS_DENIED" not in lines:
                             raise RuntimeError("Missing signed data mismatch evidence.")
                         print("PASS same-count row substitution denied", flush=True)
