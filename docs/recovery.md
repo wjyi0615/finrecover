@@ -348,6 +348,50 @@ enrollment. Repeat both on the independently enrolled deployment through
 the end of verification.
 Track evidence in [#21](https://github.com/wjyi0615/finrecover/issues/21).
 
+## Deployment preflight
+
+Start with the component that can stop **every possible writer** if the
+recovery host and its runtime stop responding. Identify its administrator,
+clock, failure domain and restart policy. If the answer depends on the stalled
+host running another command, stop before admitting a loader. Keep using
+synthetic development tests only.
+
+For example, a candidate could use one expendable, single-supply Linux host
+with an independently controlled power cutoff armed before admission.
+The cutoff must remain effective through controller and communications loss.
+Exclude alternate power, failover, live copies and automatic restart. A power
+switch alone proves none of these properties. Never run a power-loss trial on
+a workstation, a shared host or a production resource.
+
+A second VM or timer on one development Mac shares the host failure domain.
+The [Linux guest experiment](https://github.com/wjyi0615/finrecover/actions/runs/47972201168/job/147160780714)
+deliberately missed primary expiry and demonstrated later removal and closed
+restart. It cannot supply the missing host-loss evidence.
+
+### First site trial
+
+1. Use a dedicated disposable host and synthetic data. Fix the original lease
+   deadline on an independent clock. Establish upper bounds for actuation,
+   observation delay and clock uncertainty. Arm the cutoff at least their sum
+   before expiry, with a positive margin. Refuse admission if any bound is
+   unknown, arming is unconfirmed or the worker can extend the deadline.
+2. With a real transaction active, test loss of the controller, primary timer,
+   runtime and their combined failure. Include a pending commit. Exercise loss
+   of the external control path as well. Observe exclusion independently.
+   A stop request, lost connection or missing acknowledgement proves neither
+   exclusion nor rollback.
+3. Record the original deadline, armed cutoff, latest confirmed exclusion
+   including uncertainty, restart and replay results, and disposition for
+   each fault. Use relative times and sanitized evidence in
+   [#46](https://github.com/wjyi0615/finrecover/issues/46). Keep identities,
+   credentials and raw traces private. Late or missing proof rejects the site.
+   Quarantine uncertain attempts and forbid retry or reuse.
+4. Only after expiry passes, qualify live source and signing policy freshness,
+   exclusive accounts and routes, clone resistance and continuous isolation
+   through verifier exit on the same deployment. Review all evidence under
+   [#21](https://github.com/wjyi0615/finrecover/issues/21) and
+   [ADR 0009](decisions/0009-alpha-admission.md) before any activation PR.
+
 ## Session eviction trial
 
 Run the commands above on a disposable Linux Docker host with GNU timeout.

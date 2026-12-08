@@ -27,8 +27,12 @@ Supports configuration checks, PostgreSQL custom
 backups and encrypted Restic snapshot storage/listing. Backups record local SQLite
 history. Run `finrecover status` for the latest recorded job per service or
 `finrecover history SERVICE --limit 10 --json` for recent jobs. Product restore
-and verification remain disabled. The [closed allocation trial](docs/recovery.md#closed-allocation-trial)
-creates a disposable PostgreSQL target for testing and never loads the backup.
+and verification remain disabled.
+
+The [disposable trials](https://github.com/wjyi0615/finrecover/pull/62) exercise
+restricted restore, independent verification and linked history with synthetic
+data. No deployment has qualified for installed recovery. Start with the
+[host failure check](docs/recovery.md#deployment-preflight) before planning a site trial.
 
 During a maintenance window, [`backup SERVICE --check-profile`](docs/backup.md#optional-object-profile-check)
 can check a narrow PostgreSQL 15 ledger schema and its actual dump. This blocks
