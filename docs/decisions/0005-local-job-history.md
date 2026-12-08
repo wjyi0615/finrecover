@@ -37,3 +37,23 @@ tools that detach or close the descriptor early, and distributed filesystems
 are unsupported. Device and inode checks detect ordinary replacement but
 cannot authenticate copied state or defend against the owner. Older unfinished
 rows without matching evidence require operator investigation.
+
+## Phase 5.4 decision
+
+Keep one jobs table so IDs remain unique and both indexed queries retain
+their ordering. Ordinary backup and read-only commands never upgrade a store.
+The disposable authority explicitly calls `History.migrate_recovery()` on
+its own private store. An immediate transaction recognizes the exact v1
+schema, validates existing rows, rebuilds the table with operation-specific
+constraints, copies every backup, recreates the index and sets user_version
+to 2. Failure rolls back the whole transaction. Reopening v2 is idempotent.
+Budget temporary space for the copy and journal. Older binaries reject v2.
+There is no downgrade command. Keep operator stores separate.
+
+The signed producer run ID can refer to a different machine. Require matching
+metadata if the backup row exists locally. Never invent a backup row. A restore
+uses the fresh epoch as its job ID. A separate verification job references
+that restore. A unique constraint limits each epoch to one of each operation.
+Repeated restores use new epochs. Only the SHA-256 of the complete handoff
+reference is recorded. History cannot redeem the reference or extend a lease.
+See [transaction boundaries](../recovery.md#disposable-recovery-history).

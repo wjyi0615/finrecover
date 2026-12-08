@@ -6,9 +6,11 @@ import pwd
 import re
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 from fence_namespace import until
@@ -18,7 +20,7 @@ from finrecover.artifact import strict_json
 DRILL = Path(__file__).with_name("enrolled_drill.py")
 EXCHANGE = Path("/run/finrecover-worker")
 SEALED = Path("/bridge/sealed/runs")
-HANDOFF_FAILURES = ("changed_attempt", "expired", "substituted", "changed_rows")
+HANDOFF_FAILURES = ("changed_attempt", "expired", "substituted", "changed_rows", "busy_history")
 
 
 def restricted(name):
@@ -160,6 +162,16 @@ def drill(case, env, stale=None):
         expect(case, ticket, 76, env)
         return
     reject_writer(root, env)
+    if case == "busy_history":
+        # Block the verification start commit after the restore is already sealed.
+        with closing(sqlite3.connect(root / "history/history.sqlite3", timeout=2)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            expect(case, ticket, 77, env)
+            if authority.wait(timeout=30) != 1:
+                raise RuntimeError("History contention did not stop the authority.")
+        expect(case, ticket, 76, env)
+        print("FINRECOVER_HISTORY_BUSY_DENIED", flush=True)
+        return
     if case == "changed_rows":
         expect(case, ticket, 77, env)
         if authority.wait(timeout=30) != 82:
@@ -203,6 +215,12 @@ def drill(case, env, stale=None):
         expect(case, ticket, 0, env)
         if authority.wait(timeout=45) != 0:
             raise RuntimeError("Guest verification failed.")
+        subprocess.run(
+            [*restricted("postgres"), sys.executable, DRILL, "history", case],
+            env=env,
+            check=True,
+            timeout=12,
+        )
         expect(case, ticket, 76, env)
         print("FINRECOVER_SIGNED_DRILL_COMPLETE", flush=True)
         return ticket

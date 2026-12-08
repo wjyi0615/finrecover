@@ -31,6 +31,7 @@ from finrecover.allocation import (
 )
 from finrecover.backup import tool_environment
 from finrecover.enrollment import SOCKET, _enrolled, _peer, authority_check, inspected_archive
+from finrecover.history import HistoryError, open_history, read_jobs
 from finrecover.issuance import authenticated_copy
 from finrecover.process import OperationError
 from finrecover.verification import VerificationMismatch, verify_tables
@@ -391,11 +392,43 @@ def expose_without_conflict(root, cluster):
     checkpoint(root, "shared")
 
 
-def authority(root, endpoint, clients):
+class TrialLog:
+    """Track only the job started by this authority. Never resume from SQLite."""
+
+    def __init__(self, store):
+        self.store = store
+        self.active = None
+
+    def finish(self, status, **fields):
+        self.store.finish_recovery(self.active, status, **fields)
+        self.active = None
+
+
+def run_authority(root, endpoint):
+    root.mkdir(mode=0o755)
+    with open_history(root / "history") as store:
+        store.migrate_recovery()
+        log = TrialLog(store)
+        try:
+            with ExitStack() as clients:
+                authority(root, endpoint, clients, log)
+        except RestoreInterrupted as error:
+            if log.active is not None:
+                log.finish(error.result["status"], failure_code=error.result["failure_code"])
+            raise
+        except VerificationMismatch:
+            log.finish("failed", failure_code="mismatch")
+            raise
+        except (OperationError, OSError):
+            if log.active is not None:
+                log.finish("indeterminate", failure_code="outcome_unknown")
+            raise
+
+
+def authority(root, endpoint, clients, log):
     requester = None
     host, policy, binding = authority_check(SERVICE, "trial")
     incoming = Path("/handoff")
-    root.mkdir(mode=0o755)
     until((root / "armed").exists, time.monotonic() + 30)
     started_ns = time.monotonic_ns()
     with (
@@ -416,6 +449,18 @@ def authority(root, endpoint, clients):
             with ClosedCluster(run, 120).started() as cluster:
                 target = cluster.allocate(source)
                 ticket = reserve_attempt(run, target, binding, signed)
+                # The actual reference can be redeemed by the guest requester.
+                # Keep only its digest in history, even in this disposable trial.
+                reference = hashlib.sha256(ticket).hexdigest()
+                log.store.start_restore(
+                    SERVICE,
+                    run.name,
+                    signed["run_id"],
+                    signed["snapshot_id"],
+                    signed["archive_sha256"],
+                    reference,
+                )
+                log.active = run.name
                 check_attempt(ticket, run, target, authority_check(SERVICE, "trial")[2], signed)
                 cluster.remaining()
                 if root.name == "shared":
@@ -457,6 +502,13 @@ def authority(root, endpoint, clients):
                         report = sealed_result(
                             ticket, run, target, binding, signed, started_ns, database_ns
                         )
+                        log.finish(
+                            "restored_pending_verification",
+                            database_restore_ns=database_ns,
+                            restore_total_ns=report["restore_total_ns"],
+                        )
+                        check_seal(root, cluster, reader, target, binding)
+                        check_attempt(ticket, run, target, binding, signed)
                         cluster.remaining()
                         if root.name in guest_handoff.CASES:
                             requester = clients.enter_context(
@@ -470,20 +522,76 @@ def authority(root, endpoint, clients):
                             except OperationError:
                                 sys.exit(79)  # Refuse the request before reading restored rows.
                             cluster.remaining()
+                        log.active = log.store.start_verify(run.name, reference)
+                        check_seal(root, cluster, reader, target, binding)
+                        check_attempt(ticket, run, target, binding, signed)
                         verification_ns = verify(
                             root, cluster, reader, target, binding, signed["expected"]
                         )
                 assert cluster.live(source) == (target["system_id"], target["started"])
                 assert authority_check(SERVICE, "trial")[2] == binding
+        cluster.remaining()
+        assert authority_check(SERVICE, "trial")[2] == binding
+        assert (run.parent / "active").read_text() == run.name
+        check_attempt(ticket, run, target, binding, signed)
+        log.finish("verified", verification_ns=verification_ns)
         if requester is not None:
-            cluster.remaining()
             assert authority_check(SERVICE, "trial")[2] == binding
-            assert (run.parent / "active").read_text() == run.name
             check_attempt(ticket, run, target, binding, signed)
             cluster.remaining()
             result = dict(json.loads(ticket), status="verified", verification_ns=verification_ns)
             requester.sendall(json.dumps(result, sort_keys=True).encode())
     print("PASS synthetic signed drill, closed reader handoff and stopped allocation", flush=True)
+
+
+def check_trial_history(root):
+    """A fresh observer checks records without using them to recover access."""
+    rows, more = read_jobs(root / "history", SERVICE, 3)
+    assert not more
+    jobs = {row["operation"]: row for row in rows}
+    restore = jobs["restore"]
+    epoch = (root / "epoch").read_text()
+    assert restore["job_id"] == restore["restore_id"] == epoch
+    receipt = json.loads(json.loads(Path("/handoff/bundle").read_bytes())["receipt"])
+    assert restore["backup_id"] == receipt["run_id"]
+    assert restore["snapshot_id"] == receipt["snapshot_id"]
+    assert restore["archive_sha256"] == receipt["archive_sha256"]
+    if root.name != "changed_attempt":
+        ticket = (root / "runs" / epoch / "attempt.json").read_bytes()
+        assert restore["allocation_ref"] == hashlib.sha256(ticket).hexdigest()
+        assert restore["snapshot_id"] == json.loads(ticket)["snapshot_id"]
+    pending = "restored_pending_verification"
+    expected = {
+        "complete": (pending, "verified"),
+        "private": (pending, "verified"),
+        "handoff": (pending, "verified"),
+        "changed_rows": (pending, "failed"),
+        "verify": (pending, "running"),
+        "sealed": (pending, "running"),
+        "restore": ("running", None),
+        "guard_dead": ("running", None),
+        "lost_ack": ("running", None),
+        "worker_lost": ("indeterminate", None),
+        "before_cancel": ("failed", None),
+        "before_timeout": ("failed", None),
+        "during_cancel": ("indeterminate", None),
+        "during_timeout": ("indeterminate", None),
+        "expired": (pending, None),
+        "lost_owner": (pending, None),
+        "substituted": (pending, None),
+        "changed_attempt": (pending, None),
+        "busy_history": (pending, None),
+    }
+    load, check = expected[root.name]
+    assert restore["status"] == load and len(rows) == (2 if check else 1)
+    if check:
+        verification = jobs["verify"]
+        assert verification["status"] == check and verification["job_id"] != epoch
+        for key in ("backup_id", "restore_id", "snapshot_id", "archive_sha256", "allocation_ref"):
+            assert verification[key] == restore[key]
+        if check == "failed":
+            assert verification["failure_code"] == "mismatch"
+    print(f"PASS history {root.name} restore={load} verify={check}", flush=True)
 
 
 if __name__ == "__main__":
@@ -521,8 +629,9 @@ if __name__ == "__main__":
             sys.exit(80)
     elif action == "authority":
         try:
-            with ExitStack() as clients:
-                authority(root, endpoint, clients)
+            run_authority(root, endpoint)
+        except HistoryError:
+            sys.exit("Cannot confirm trial history. Keep the allocation quarantined.")
         except VerificationMismatch:
             if case == "changed_rows":
                 sys.exit(82)
@@ -532,6 +641,8 @@ if __name__ == "__main__":
             sys.exit(1)
     elif action == "check" and case in guest_handoff.CASES:
         guest_handoff.request(root)
+    elif action == "history":
+        check_trial_history(root)
     elif action == "restart":
         runs = root / "runs"
         outcome = interrupted_result(interrupted_run(runs).name)
