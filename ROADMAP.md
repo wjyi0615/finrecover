@@ -4,6 +4,13 @@ All releases below are planned. No release or production-readiness claim is made
 The active milestone is [v0.1.0 Backup Core](https://github.com/wjyi0615/finrecover/milestone/1).
 The Phase 0 scaffold is tracked in [Issue #1](https://github.com/wjyi0615/finrecover/issues/1).
 
+**Immediate developer MVP** — Run the [synthetic recovery drill](demo/README.md)
+from a fresh checkout on one machine. A successful run must produce six measured
+checks, linked job records and a readable JSON report. A changed row must fail
+verification even when the balance matches. This delivers a reproducible part of
+Phase 5.5. Installed recovery and the Alpha release still require deployment
+evidence under [#7](https://github.com/wjyi0615/finrecover/issues/7).
+
 | Version | Goal | Independently usable outcome |
 | --- | --- | --- |
 | Phase 0 | Development scaffold | Installable CLI help/version, checks, packaging and project policies |

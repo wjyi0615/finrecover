@@ -32,6 +32,11 @@ def _send(reader, script, deadline):
 
 def verify_tables(reader, database_oid, expected, deadline):
     """Leave the original transaction open for the authority's final seal check."""
+    tables = verify_schema(reader, database_oid, expected, deadline)
+    verify_rows(reader, tables, expected, deadline)
+
+
+def verify_schema(reader, database_oid, expected, deadline):
     schema = expected_schema(expected)
     script = Path(__file__).with_name("profile.sql").read_bytes()
     _send(reader, b"\\set sealed_reader true\n" + script, deadline)
@@ -40,6 +45,11 @@ def verify_tables(reader, database_oid, expected, deadline):
         list(fields) != list(schema[name][2]) for name, (_, _, fields) in tables.items()
     ):
         raise VerificationMismatch("Restored schema differs from the signed profile.")
+    return tables
+
+
+def verify_rows(reader, tables, expected, deadline):
+    matched = {}
     for name, (_, key, fields) in tables.items():
         digest = TableDigest(fields, key)
         _send(reader, copy_query(name, key, fields).encode("ascii") + b"\\echo END\n", deadline)
@@ -49,3 +59,5 @@ def verify_tables(reader, database_oid, expected, deadline):
         signed = expected[f"public.{name}"]
         if any(signed[field] != value for field, value in observed.items()):
             raise VerificationMismatch("Restored data differs from the signed profile.")
+        matched[f"public.{name}"] = observed
+    return matched

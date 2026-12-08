@@ -1,4 +1,4 @@
-# The disposable integration image only needs the package and Python tests.
+# Keep local reports, credentials and native tools outside the disposable image.
 **
 !pyproject.toml
 !uv.lock
@@ -8,3 +8,4 @@
 !src/finrecover/profile.sql
 !src/finrecover/history_v2.sql
 !tests/**/*.py
+!demo/drill.py

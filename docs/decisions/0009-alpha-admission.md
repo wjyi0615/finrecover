@@ -21,6 +21,12 @@ may unlock recovery. Check the installed CLI remains closed during development.
 Neither local nor CI success proves independent enforcement at a site.
 Repeat the relevant trials on the candidate site before activation.
 
+For the [single-machine developer drill](../../demo/README.md), also allow a
+checkout-only driver in `demo/`. It creates both clusters, the fixture, keys
+and repository itself. Sharing one trusted OS account makes the exercise
+reproducible on a Mac but cannot establish independent authority or fencing.
+Keep the driver out of the wheel and accept no caller-selected recovery inputs.
+
 Qualify one Alpha configuration. An administrator operates a dedicated Linux
 recovery host with one disposable, networkless Linux VM per attempt. Use the
 tested x86-64 guest first. Keep the source, Restic credentials and signing key
