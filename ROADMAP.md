@@ -33,19 +33,20 @@ cover A1 and A2. A3 adds [producer receipts](docs/backup.md#issue-a-signed-produ
 [Administrator enrollment](docs/recovery.md#administrator-enrollment-and-worker-separation)
 separates archive inspection from PostgreSQL bootstrap in the closed trial.
 
-**Development can proceed in disposable tests.** While 5.1-B stays open,
-develop 5.2–5.4 with synthetic data on a development machine and in Linux CI.
-Build [shared recovery logic](docs/architecture.md#recovery-development)
-once and exercise it through the existing sealed handoff. Start by recording
-which restore attempt produced the result and whether its outcome is known.
-Keep experimental entry points outside the installed package.
+**Disposable trials cover 5.2–5.4.** The trials exercise
+[restricted restore](https://github.com/wjyi0615/finrecover/pull/58),
+[signed comparison](https://github.com/wjyi0615/finrecover/pull/60) and
+[linked history](https://github.com/wjyi0615/finrecover/pull/62).
+The [shared logic](docs/architecture.md#recovery-development) ships separately
+from the trial drivers. Phase 5.1-B remains open.
 
 **Product recovery stays disabled.** Before enabling either command, review
 [deployment evidence](https://github.com/wjyi0615/finrecover/issues/46) under
 [#21](https://github.com/wjyi0615/finrecover/issues/21) and
 [ADR 0009](docs/decisions/0009-alpha-admission.md). Without a qualified site,
-5.5 cannot complete and Alpha remains blocked. Assess candidate sites in
-parallel, starting with independent termination during host failure.
+5.5 cannot complete and Alpha remains blocked. Start with the
+[deployment preflight](docs/recovery.md#deployment-preflight). Passing it
+allows further site tests. Activation requires separate review.
 
 | Phase | Independently reviewable outcome |
 | --- | --- |

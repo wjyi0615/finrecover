@@ -6,9 +6,14 @@
 애플리케이션 소스 수정 없이 PostgreSQL 도구와 Restic을 연결하고,
 백업을 실제로 복구할 수 있는지 확인하는 운영 흐름을 목표로 합니다.
 
-**현재 상태: Experimental / Phase 4.5.** 설정 검증과 PostgreSQL Custom Format 백업,
+**현재는 실험 단계입니다.** 설정 검증과 PostgreSQL Custom Format 백업,
 Restic 암호화 저장·서비스별 스냅샷 조회를 제공합니다. 백업 작업 이력은 로컬 SQLite에
 기록합니다. 복구·검증 명령은 아직 비활성 상태입니다.
+
+[Phase 5.2–5.4 실험](https://github.com/wjyi0615/finrecover/pull/62)에서는
+일회용 Linux 환경과 합성 데이터로 복구, 독립 검증, 작업 이력 연결을 확인했습니다.
+실제 배포 환경은 아직 승인되지 않았습니다. 먼저 [호스트 장애 시 종료 검증](docs/recovery.md#deployment-preflight)에서
+복구 호스트가 멈춰도 기한 안에 쓰기를 차단할 수 있는지 확인해야 합니다.
 
 - `finrecover status`로 서비스별 마지막 작업을 조회합니다.
 - `finrecover history SERVICE --limit 10 --json`으로 최근 작업을 조회합니다.
