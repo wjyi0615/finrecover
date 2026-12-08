@@ -2,11 +2,27 @@
 
 **Don't just back up. Be ready to recover.**
 
+### 한 대에서 복구 훈련 실행하기
+
+Docker를 시작한 뒤 저장소 루트에서 실행하세요. 별도 DB나 인증 정보는 필요 없습니다.
+
+```sh
+./demo/run-recovery-drill.sh
+cat recovery-report.json
+```
+
+[합성 데이터 전용 데모](demo/README.md)는 암호화한 백업을 새 PostgreSQL에 복구하고
+스키마와 행 해시를 검증합니다. 백업 시점의 재고 **13개**가 복구되고, 이후 입고분을
+포함한 원본 재고 **20개**가 유지되는지 확인합니다. 외부 백업이나 복구 대상은 지정할 수
+없습니다. Docker 없이 Mac에서 실행하는 방법도 안내 문서에 있습니다.
+
+### 제품 현황
+
 복구 준비도를 중심에 둔 경량 셀프호스팅 인프라 운영 플랫폼입니다.
 애플리케이션 소스 수정 없이 PostgreSQL 도구와 Restic을 연결하고,
 백업을 실제로 복구할 수 있는지 확인하는 운영 흐름을 목표로 합니다.
 
-**현재 상태: Experimental / Phase 4.5.** 설정 검증과 PostgreSQL Custom Format 백업,
+**현재는 실험 단계입니다.** 설정 검증과 PostgreSQL Custom Format 백업,
 Restic 암호화 저장·서비스별 스냅샷 조회를 제공합니다. 백업 작업 이력은 로컬 SQLite에
 기록합니다. 복구·검증 명령은 아직 비활성 상태입니다.
 

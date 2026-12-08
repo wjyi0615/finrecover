@@ -34,6 +34,9 @@ tmp/
 
 # Python, build and local tooling
 .venv/
+/.demo-bin/
+/recovery-report.json
+/.recovery-report.*
 __pycache__/
 *.py[cod]
 *.egg-info/
