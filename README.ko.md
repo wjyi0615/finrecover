@@ -2,7 +2,17 @@
 
 **Don't just back up. Be ready to recover.**
 
-### 한 대에서 복구 훈련 실행하기
+FinRecover는 실험 단계의 Python CLI입니다. PostgreSQL을 암호화된 Restic 스냅샷으로
+백업하고, 백업을 격리된 새 데이터베이스에 복구해 백업한 데이터가 그대로 돌아오는지
+확인합니다.
+
+Restic은 스냅샷 파일이 손상되지 않았음을 확인할 수 있지만, 데이터베이스가 실제로
+복구되는지, 올바른 시점으로 복구되는지는 알려 주지 않습니다. FinRecover는 복구된
+스키마와 행 해시를 백업 시점에 기록한 기대값과 비교합니다.
+
+[English](README.md) · [로드맵](ROADMAP.md) · [설계](docs/architecture.md)
+
+## 한 대에서 복구 훈련 실행하기
 
 Docker를 시작한 뒤 저장소 루트에서 실행하세요. 별도 DB나 인증 정보는 필요 없습니다.
 
@@ -11,12 +21,60 @@ Docker를 시작한 뒤 저장소 루트에서 실행하세요. 별도 DB나 인
 cat recovery-report.json
 ```
 
-[합성 데이터 전용 데모](demo/README.md)는 암호화한 백업을 새 PostgreSQL에 복구하고
-스키마와 행 해시를 검증합니다. 백업 시점의 재고 **13개**가 복구되고, 이후 입고분을
-포함한 원본 재고 **20개**가 유지되는지 확인합니다. 외부 백업이나 복구 대상은 지정할 수
-없습니다. Docker 없이 Mac에서 실행하는 방법도 안내 문서에 있습니다.
+```text
+PostgreSQL backup         PASS
+Encrypted snapshot        PASS
+Isolated restore          PASS
+Schema verification       PASS
+Data hash verification    PASS
+Source preservation       PASS
+Restored stock: 13 units   |   Source after later receipt: 20 units
+```
 
-### 제품 현황
+[합성 데이터 전용 데모](demo/README.md)는 재고 **13개**인 장부를 백업한 뒤 원본에만
+7개를 더 입고하고 스냅샷을 복구합니다. 복구 결과는 원본의 현재값 20개가 아니라 13개여야
+하므로, 실수로 운영 DB를 복사하면 검증에 실패합니다. 잔액이 같아도 행이 바뀌면 실패합니다.
+외부 백업이나 복구 대상은 지정할 수 없습니다. CI가 모든 PR과 main 푸시마다 Linux
+x86-64와 ARM64에서 이 명령을 실행합니다([실행 예시](https://github.com/wjyi0615/finrecover/actions/runs/48065410094)).
+Docker 없이 Mac에서 실행하는 방법도 안내 문서에 있습니다.
+
+## 현재 지원 범위
+
+| 기능 | 상태 |
+| --- | --- |
+| `init`, `validate`, `doctor`: 엄격한 YAML, 인증 정보는 환경변수 이름으로만 참조 | 지원 |
+| `backup`, `snapshots`: PostgreSQL Custom Format 덤프를 암호화된 Restic 스냅샷으로 저장 | 지원 |
+| `status`, `history`: 서비스별 작업 이력을 로컬 SQLite에 기록 | 지원 |
+| 중단된 백업 처리: 다음 실행이 잠금을 잡고 미완료 작업을 확인 | 지원 |
+| 격리된 빈 DB로 복구 후 스키마·행 검증 | 합성 데이터 데모와 CI에서만 |
+| 사용자 백업에 대한 `restore`, `verify` 명령 | 배포 환경 검증 전까지 **비활성** ([#7](https://github.com/wjyi0615/finrecover/issues/7)) |
+
+운영 데이터 보호 용도로 사용하지 마세요. PyPI에도 배포하지 않았습니다.
+
+## 복구 훈련 흐름
+
+```mermaid
+flowchart LR
+  S[(원본 PostgreSQL)] -->|pg_dump custom| A[비공개 아카이브 + 서명된 영수증]
+  A -->|restic backup| R[(암호화된 Restic 저장소)]
+  R -->|가져와 서명 확인| L[제한된 로더<br/>단일 트랜잭션]
+  L --> T[(새 클러스터<br/>비공개 소켓, TCP 없음)]
+  T --> V[별도 읽기 전용 검증기<br/>카탈로그 + 행 SHA-256]
+  V --> J[recovery-report.json<br/>+ 연결된 SQLite 작업 기록]
+  S -.->|복구 후에도 그대로인가| V
+```
+
+## 설계 결정
+
+- [작고 동기적인 CLI부터](docs/decisions/0001-minimal-cli.md): 정확성을 확인하는 데 서버나 큐는 필요 없습니다.
+- [업로드 전에 덤프를 먼저 저장](docs/decisions/0003-backup-boundary.md): 디스크와 해시 계산 비용이 들지만, `pg_dump` 성공을 확인한 뒤에 업로드합니다.
+- [독립적인 승인 없이는 DB 쓰기 금지](docs/decisions/0004-restore-authorization.md): 스냅샷은 바이트를 식별할 뿐 누가 만들었는지는 증명하지 않습니다.
+- [작업 기록은 조건부 UPDATE 한 번으로 종료](docs/decisions/0005-local-job-history.md): 두 프로세스가 같은 작업을 동시에 완료 처리할 수 없습니다.
+- [시험마다 새 클러스터](docs/decisions/0007-closed-allocation.md): 기존 서버나 출처가 불분명한 서버를 복구 대상으로 쓰지 않습니다.
+
+전체 결정은 [docs/decisions](docs/decisions/)에 있습니다.
+
+## 제품 현황 상세
 
 복구 준비도를 중심에 둔 경량 셀프호스팅 인프라 운영 플랫폼입니다.
 애플리케이션 소스 수정 없이 PostgreSQL 도구와 Restic을 연결하고,

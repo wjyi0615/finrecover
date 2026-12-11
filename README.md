@@ -2,7 +2,17 @@
 
 **Don't just back up. Be ready to recover.**
 
-### Try a recovery drill on one machine
+FinRecover is an experimental Python CLI. It backs up PostgreSQL into encrypted
+Restic snapshots, then restores a backup into a fresh, isolated database to check
+that the data that comes back is the data that was backed up.
+
+Restic can prove that snapshot files are intact. It cannot prove that the
+database restores, or that it restores to the right point. FinRecover compares
+the restored schema and row hashes with expectations recorded at backup time.
+
+[한국어](README.ko.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/architecture.md)
+
+## Try a recovery drill on one machine
 
 Start Docker and run this from a checkout. No database, credentials or configuration required.
 
@@ -11,12 +21,61 @@ Start Docker and run this from a checkout. No database, credentials or configura
 cat recovery-report.json
 ```
 
-The [synthetic drill](demo/README.md) restores **13 units** from an encrypted
-snapshot, checks the schema and row hashes, and confirms the source still has
-**20 units** after a later delivery. It accepts no external backup or target.
+```text
+PostgreSQL backup         PASS
+Encrypted snapshot        PASS
+Isolated restore          PASS
+Schema verification       PASS
+Data hash verification    PASS
+Source preservation       PASS
+Restored stock: 13 units   |   Source after later receipt: 20 units
+```
+
+The [synthetic drill](demo/README.md) backs up a ledger holding **13 units**, adds
+7 more to the source only, and restores the snapshot. The restore must show 13,
+not the source's current 20, so an accidental copy of the live database fails.
+A changed row also fails, even when the balance still matches. It accepts no
+external backup or target. CI runs this command on Linux x86-64 and ARM64 for
+every pull request and push to main ([example run](https://github.com/wjyi0615/finrecover/actions/runs/48065410094)).
 The guide also covers native macOS setup without Docker.
 
-### Product status
+## What works today
+
+| Capability | Status |
+| --- | --- |
+| `init`, `validate`, `doctor`: strict YAML, credentials only as environment references | Supported |
+| `backup`, `snapshots`: PostgreSQL custom dump into encrypted Restic snapshots | Supported |
+| `status`, `history`: per-service job records in local SQLite | Supported |
+| Interrupted backup handling: the next run inspects unfinished work under a lock | Supported |
+| Restore into an isolated empty database with schema and row verification | Synthetic drill and CI only |
+| `restore` and `verify` commands for your own backups | **Disabled** until a deployment qualifies ([#7](https://github.com/wjyi0615/finrecover/issues/7)) |
+
+Do not use this version to protect production data. It is not published to PyPI.
+
+## How the drill works
+
+```mermaid
+flowchart LR
+  S[(Source PostgreSQL)] -->|pg_dump custom| A[Private archive + signed receipt]
+  A -->|restic backup| R[(Encrypted Restic repository)]
+  R -->|retrieve and check signature| L[Restricted loader<br/>one transaction]
+  L --> T[(Fresh cluster<br/>private socket, no TCP)]
+  T --> V[Separate read-only verifier<br/>catalog + row SHA-256]
+  V --> J[recovery-report.json<br/>+ linked SQLite jobs]
+  S -.->|unchanged after restore?| V
+```
+
+## Design decisions
+
+- [Small synchronous CLI first](docs/decisions/0001-minimal-cli.md): a server and queue are not needed to establish correctness.
+- [Stage the dump before upload](docs/decisions/0003-backup-boundary.md): costs disk space and a hash pass, but proves `pg_dump` succeeded before uploading.
+- [No database writes without independent authorization](docs/decisions/0004-restore-authorization.md): a snapshot identifies bytes, not who produced them.
+- [One conditional update per job record](docs/decisions/0005-local-job-history.md): two finishers cannot both claim a job.
+- [A fresh cluster per trial](docs/decisions/0007-closed-allocation.md): never adopt an existing or ambiguous server as a restore target.
+
+All decisions are in [docs/decisions](docs/decisions/).
+
+## Product status in detail
 
 Lightweight, self-hosted, agentless-first infrastructure operations, focused on
 recovery readiness. FinRecover aims to connect PostgreSQL tools and Restic into
@@ -52,8 +111,6 @@ a writable private state directory. For upgrades, inspect unfinished jobs
 before switching versions. Older jobs can lack the evidence needed for
 automatic reconciliation. See [local queries](docs/backup.md#query-local-jobs).
 See [backup setup and limits](docs/backup.md). Do not use this version to protect production data.
-
-[한국어](README.ko.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/architecture.md)
 
 ## Development quick start
 
