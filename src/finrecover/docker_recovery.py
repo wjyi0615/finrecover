@@ -382,7 +382,7 @@ def _verify(target: DockerTarget, archive, expected, report: dict) -> int:
 
 
 def _next(report: dict) -> str:
-    return next(name for name in STEPS if report["checks"][name]["status"] == "not_run")
+    return next(name for name, check in report["checks"].items() if check["status"] == "not_run")
 
 
 def _passed(report: dict, **evidence) -> None:
@@ -393,22 +393,65 @@ def _skipped(report: dict, **evidence) -> None:
     report["checks"][_next(report)] = {"status": "skipped", **evidence}
 
 
-def new_report(service: str) -> dict:
+def new_report(service: str, steps=STEPS, target: str = "disposable-docker") -> dict:
     return {
-        "report": "finrecover-docker-recovery-v1",
+        "report": "finrecover-recovery-v1",
         "service": service,
         "status": "failed",
-        "target": "disposable-docker",
+        "target": target,
         "started_at": datetime.now(UTC).isoformat(),
-        "checks": {name: {"status": "not_run"} for name in STEPS},
+        "checks": {name: {"status": "not_run"} for name in steps},
     }
 
 
-def latest_snapshot(config: Config, service: Service, state: Path, timeout: float) -> str:
+def mark_failed(report: dict) -> None:
+    """Mark the first step that did not run as the failed one."""
+    if any(check["status"] == "failed" for check in report["checks"].values()):
+        return
+    for name, check in report["checks"].items():
+        if check["status"] == "not_run":
+            report["checks"][name] = {"status": "failed"}
+            return
+
+
+def parse_before(value: str | None) -> datetime | None:
+    """ISO 8601 time; a time without an offset is the operator's local time."""
+    if value is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        raise ConfigError(["--before must be an ISO 8601 time like 2026-12-18T09:00."]) from None
+    return (moment if moment.tzinfo else moment.astimezone()).astimezone(UTC)
+
+
+def latest_snapshot(
+    config: Config, service: Service, state: Path, timeout: float, before: datetime | None = None
+) -> str:
     snapshots = list_snapshots(config, service, state, timeout)
+    if before is not None:
+        snapshots = [s for s in snapshots if datetime.fromisoformat(s["snapshot_time"]) < before]
+        if not snapshots:
+            raise OperationError("No snapshot of this service was taken before that time.")
     if not snapshots:
         raise OperationError("No snapshots exist for this service; run backup first.")
-    return max(snapshots, key=lambda s: s["snapshot_time"])["snapshot_id"]
+    return max(snapshots, key=lambda s: datetime.fromisoformat(s["snapshot_time"]))["snapshot_id"]
+
+
+def resolve_snapshot(config, service, state, timeout, snapshot, before) -> str:
+    if snapshot is not None and before is not None:
+        raise ConfigError(["Use either --snapshot or --before, not both."])
+    return snapshot or latest_snapshot(config, service, state, timeout, parse_before(before))
+
+
+def failure_code(exc: BaseException, stage: str) -> str:
+    if isinstance(exc, KeyboardInterrupt):
+        return "cancelled"
+    if isinstance(exc, ToolTimeout):
+        return "timeout"
+    if isinstance(exc, VerificationMismatch) and stage == "verify":
+        return "mismatch"
+    return "tool_failed"
 
 
 # ---------------------------------------------------------------- entry point
@@ -420,6 +463,7 @@ def recover(
     state: Path,
     *,
     snapshot: str | None = None,
+    before: str | None = None,
     image: str | None = None,
     keep: bool = False,
     timeout: float = 3600,
@@ -430,8 +474,7 @@ def recover(
     deadline = time.monotonic() + timeout
     state = state.absolute()
     private_directory(state)
-    if snapshot is None:
-        snapshot = latest_snapshot(config, service, state, timeout)
+    snapshot = resolve_snapshot(config, service, state, timeout, snapshot, before)
     report["snapshot_id"] = snapshot
     restore_id = uuid.uuid4().hex
     with (
@@ -501,19 +544,10 @@ def recover(
             report["verification_seconds"] = round(elapsed / 1e9, 3)
             report["status"] = "passed"
         except BaseException as exc:
-            if isinstance(exc, KeyboardInterrupt):
-                code = "cancelled"
-            elif isinstance(exc, ToolTimeout):
-                code = "timeout"
-            elif isinstance(exc, VerificationMismatch):
-                code = "mismatch" if stage == "verify" else "tool_failed"
-            else:
-                code = "tool_failed"
+            code = failure_code(exc, stage)
             with suppress(HistoryError):
                 jobs.finish_recovery(job, "failed", failure_code=code)
-            step = next((n for n in STEPS if report["checks"][n]["status"] == "not_run"), None)
-            if step:
-                report["checks"][step] = {"status": "failed"}
+            mark_failed(report)
             report["failure"] = str(exc) if isinstance(exc, OperationError) else code
             raise
         finally:

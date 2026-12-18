@@ -49,6 +49,7 @@ The guide also covers native macOS setup without Docker.
 | Interrupted backup handling: the next run inspects unfinished work under a lock | Supported |
 | `verify`: restore your snapshot into a disposable Docker container, check schema and row counts, then remove it | Supported (Docker required) |
 | `restore`: same as `verify` but keeps the container for inspection | Supported (Docker required) |
+| `recover`: restore a snapshot into a NEW database on your server and verify it; never overwrites | Supported (needs `psql`, `pg_restore`, `CREATEDB`) |
 | Data hash verification against backup-time hashes | Only for backups taken with `--capture-evidence` (PostgreSQL 15 integer profile) |
 
 Do not use this version as your only protection for production data. It is not published to PyPI.
@@ -72,11 +73,40 @@ Restore 1.64s, verification 0.328s (snapshot eb67e0f89226, image postgres:16).
 ```
 
 The restore target is always a new container with no network, created for this
-run and removed afterwards. Your source database is never contacted, and there is
-no way to restore into an existing server. Use `--snapshot ID` to pick an older
+run and removed afterwards. Your source database is never contacted. Use `--snapshot ID` to pick an older
 snapshot and `--image` to override the `postgres:<major>` image read from the
 archive. `finrecover restore SERVICE` does the same but keeps the container and
 prints how to connect to it. See [ADR 0010](docs/decisions/0010-docker-recovery-target.md).
+
+## Recover after an incident
+
+`recover` puts the data back on a real server, always into a new database:
+
+```sh
+export RECOVERY_DATABASE_URL='postgresql://restorer:...@db2.internal:5432/postgres'
+finrecover recover SERVICE --before 2026-12-18T09:00   # last snapshot before the incident
+```
+
+```text
+Archive integrity         PASSED
+New database              PASSED
+Database restore          PASSED
+Schema verification       PASSED
+Row count verification    PASSED
+Data hash verification    SKIPPED
+Recovered into new database db2.internal:5432/shop_restored_20261218152748.
+Check it, then point your application at this database. The original database was not changed.
+```
+
+The run refuses if the database name already exists, and drops only the empty
+database it created if `pg_restore` fails. The recovery user needs `CREATEDB`.
+Objects are owned by that user unless you pass `--keep-owners`. See
+[ADR 0011](docs/decisions/0011-recover-into-new-database.md).
+
+Recovery is only possible if the backups survive the incident. Against
+ransomware, keep the Restic repository where the database host cannot delete
+it, for example an append-only REST server or S3 with Object Lock, and store
+the repository password outside that host.
 
 ## How the drill works
 

@@ -41,6 +41,11 @@
   backup-time hashes when evidence was captured. Restore failures are recorded
   as `tool_failed` in history; recovery stores created by earlier pre-release
   trials must be recreated.
+- `recover SERVICE` restores into a new database on the server in
+  `recovery.target_env`, verifies it, and never writes into an existing
+  database ([ADR 0011](docs/decisions/0011-recover-into-new-database.md)).
+- `--before TIME` on `verify`, `restore` and `recover` picks the latest snapshot
+  taken before that time.
 - The roadmap now ends at 0.1.0 Alpha.
 
 No release has been published.

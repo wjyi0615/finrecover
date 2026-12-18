@@ -348,22 +348,27 @@ def status(
     show_jobs(None, state_dir, limit, as_json)
 
 
+class RecoveryCancelled(ConfigError):
+    """The operator declined the confirmation prompt."""
+
+
 def execute_recovery(
     command: str,
     service_name: str,
-    snapshot: str | None,
-    image: str | None,
-    keep: bool,
     config: Path,
-    state_dir: Path | None,
+    state_dir,
     timeout: float,
     report_path: Path | None,
     as_json: bool,
+    runner,
+    steps,
+    target: str,
+    confirm=None,
 ) -> None:
     import math
     import signal
 
-    from finrecover.docker_recovery import STEPS, new_report, recover, write_report
+    from finrecover.docker_recovery import mark_failed, new_report, write_report
     from finrecover.history import HistoryError
     from finrecover.process import OperationError
 
@@ -371,7 +376,7 @@ def execute_recovery(
         raise KeyboardInterrupt
 
     previous = signal.signal(signal.SIGTERM, interrupt)
-    result = new_report(service_name)
+    result = new_report(service_name, steps, target)
     code = 0
     try:
         if not math.isfinite(timeout):
@@ -382,16 +387,13 @@ def execute_recovery(
             raise ConfigError(
                 ["Unknown service; select a service name declared in the configuration."]
             )
-        recover(
-            settings,
-            service,
-            controller_state(state_dir),
-            snapshot=snapshot,
-            image=image,
-            keep=keep,
-            timeout=timeout,
-            report=result,
-        )
+        if confirm is not None:
+            confirm(service)
+        runner(settings, service, controller_state(state_dir), timeout=timeout, report=result)
+    except RecoveryCancelled as exc:
+        result["status"] = "cancelled"
+        result["failure"] = "; ".join(exc.messages)
+        code = 1
     except ConfigError as exc:
         result["failure"] = "; ".join(exc.messages)
         code = 2
@@ -402,16 +404,12 @@ def execute_recovery(
         result["failure"] = "Local I/O failed; check private state permissions and free disk space."
         code = 1
     except KeyboardInterrupt:
-        result["failure"] = "Interrupted; the recovery drill did not complete."
+        result["failure"] = "Interrupted; recovery did not complete."
         code = 1
     finally:
         signal.signal(signal.SIGTERM, previous)
-    if result["status"] != "passed" and not any(
-        check["status"] == "failed" for check in result["checks"].values()
-    ):
-        step = next((n for n in STEPS if result["checks"][n]["status"] == "not_run"), None)
-        if step:
-            result["checks"][step] = {"status": "failed"}
+    if result["status"] == "failed":
+        mark_failed(result)
     if report_path is not None:
         try:
             write_report(result, report_path)
@@ -419,15 +417,24 @@ def execute_recovery(
             typer.echo("Could not write the report file.", err=True)
             code = code or 1
     if as_json:
-        typer.echo(json.dumps({"command": command, "ok": code == 0, "result": result}))
+        typer.echo(
+            json.dumps(
+                {
+                    "command": command,
+                    "ok": code == 0 and result["status"] == "passed",
+                    "result": result,
+                }
+            )
+        )
     else:
         for name, check in result["checks"].items():
             typer.echo(f"{name:<25} {check['status'].upper().replace('_', ' ')}")
         if result["status"] == "passed":
+            where = result.get("image") or result.get("database", {}).get("location")
             typer.echo(
                 f"Restore {result['restore_total_seconds']}s, "
                 f"verification {result['verification_seconds']}s "
-                f"(snapshot {result['snapshot_id'][:12]}, image {result['image']})."
+                f"(snapshot {result['snapshot_id'][:12]}, {where})."
             )
         if "failure" in result:
             typer.echo(result["failure"], err=True)
@@ -442,12 +449,33 @@ def execute_recovery(
                 "run: docker ps -a --filter label=io.finrecover.disposable=true",
                 err=True,
             )
+        database = result.get("database") or {}
+        if result["status"] == "passed" and database:
+            typer.echo(f"Recovered into new database {database['location']}.")
+            typer.echo(
+                "Check it, then point your application at this database. "
+                "The original database was not changed."
+            )
+        elif database.get("dropped"):
+            typer.echo(f"Dropped the empty database {database['name']} created by this run.")
+        elif database and "verification_id" in result:
+            typer.echo(
+                f"Restored data was kept in {database['location']} for inspection.", err=True
+            )
     raise typer.Exit(code if code else (0 if result["status"] == "passed" else 1))
 
 
 SnapshotOption = Annotated[
     str | None,
     typer.Option("--snapshot", help="Full 64-hex snapshot ID. Default: latest for the service."),
+]
+BeforeOption = Annotated[
+    str | None,
+    typer.Option(
+        "--before",
+        help="Use the latest snapshot taken before this ISO time, e.g. 2026-12-18T09:00 "
+        "(local time unless an offset is given). Useful to pick a point before an incident.",
+    ),
 ]
 ImageOption = Annotated[
     str | None,
@@ -458,26 +486,73 @@ ImageOption = Annotated[
 ReportOption = Annotated[
     Path | None, typer.Option("--report", help="Also write the JSON report to this file.")
 ]
+ConfigOption = Annotated[Path, typer.Option("--config", "-c")]
+StateOption = Annotated[Path | None, typer.Option(help="Private controller state directory.")]
+TimeoutOption = Annotated[
+    float, typer.Option(min=1, max=86400, help="Seconds for the whole operation.")
+]
+JsonOption = Annotated[bool, typer.Option("--json")]
+
+
+def _docker(
+    command,
+    service,
+    snapshot,
+    before,
+    image,
+    keep,
+    config,
+    state_dir,
+    timeout,
+    report_path,
+    as_json,
+):
+    from finrecover.docker_recovery import STEPS, recover
+
+    def runner(settings, svc, state, **kwargs):
+        recover(
+            settings, svc, state, snapshot=snapshot, before=before, image=image, keep=keep, **kwargs
+        )
+
+    execute_recovery(
+        command,
+        service,
+        config,
+        state_dir,
+        timeout,
+        report_path,
+        as_json,
+        runner,
+        STEPS,
+        "disposable-docker",
+    )
 
 
 @app.command()
 def verify(
     service: str,
     snapshot: SnapshotOption = None,
+    before: BeforeOption = None,
     image: ImageOption = None,
-    config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
-    state_dir: Annotated[
-        Path | None, typer.Option(help="Private controller state directory.")
-    ] = None,
-    timeout: Annotated[
-        float, typer.Option(min=1, max=86400, help="Seconds for the whole drill.")
-    ] = 3600,
+    config: ConfigOption = Path("finrecover.yaml"),
+    state_dir: StateOption = None,
+    timeout: TimeoutOption = 3600,
     report_path: ReportOption = None,
-    as_json: Annotated[bool, typer.Option("--json")] = False,
+    as_json: JsonOption = False,
 ) -> None:
     """Restore a snapshot into a disposable Docker container, verify it, then remove it."""
-    execute_recovery(
-        "verify", service, snapshot, image, False, config, state_dir, timeout, report_path, as_json
+    _docker(
+        "verify",
+        service,
+        snapshot,
+        before,
+        image,
+        False,
+        config,
+        state_dir,
+        timeout,
+        report_path,
+        as_json,
     )
 
 
@@ -485,22 +560,106 @@ def verify(
 def restore(
     service: str,
     snapshot: SnapshotOption = None,
+    before: BeforeOption = None,
     image: ImageOption = None,
-    config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
-    state_dir: Annotated[
-        Path | None, typer.Option(help="Private controller state directory.")
-    ] = None,
-    timeout: Annotated[
-        float, typer.Option(min=1, max=86400, help="Seconds for the whole drill.")
-    ] = 3600,
+    config: ConfigOption = Path("finrecover.yaml"),
+    state_dir: StateOption = None,
+    timeout: TimeoutOption = 3600,
     report_path: ReportOption = None,
-    as_json: Annotated[bool, typer.Option("--json")] = False,
+    as_json: JsonOption = False,
 ) -> None:
     """Restore and verify like `verify`, but keep the container for inspection.
 
-    Only a new, network-less Docker container is ever written to. Existing
-    databases, including the backup source, are never a restore target.
+    Only a new, network-less Docker container is written to.
     """
+    _docker(
+        "restore",
+        service,
+        snapshot,
+        before,
+        image,
+        True,
+        config,
+        state_dir,
+        timeout,
+        report_path,
+        as_json,
+    )
+
+
+@app.command()
+def recover(
+    service: str,
+    database: Annotated[
+        str | None,
+        typer.Option(
+            "--database",
+            help="Name of the NEW database to create. Default: <service>_restored_<UTC time>.",
+        ),
+    ] = None,
+    snapshot: SnapshotOption = None,
+    before: BeforeOption = None,
+    keep_owners: Annotated[
+        bool,
+        typer.Option(
+            "--keep-owners",
+            help="Restore original owners and grants (those roles must exist on the target).",
+        ),
+    ] = False,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")] = False,
+    config: ConfigOption = Path("finrecover.yaml"),
+    state_dir: StateOption = None,
+    timeout: TimeoutOption = 3600,
+    report_path: ReportOption = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Recover a snapshot into a NEW database on the server in the recovery target_env.
+
+    Existing databases are never written to: the run refuses if the database
+    name already exists. Point your application at the new database afterwards.
+    """
+    from finrecover.server_recovery import STEPS, recover_to_server
+
+    def confirm(svc):
+        if yes:
+            return
+        if as_json:
+            raise ConfigError(["Use --yes with --json; recover asks for confirmation."])
+        target = database or "a new <service>_restored_<time> database"
+        point = (
+            f"snapshot {snapshot[:12]}"
+            if snapshot
+            else (f"latest snapshot before {before}" if before else "latest snapshot")
+        )
+        typer.echo(
+            f"Recover {point} of {svc.name} into {target} on the server in "
+            f"${svc.recovery.target_env}. Existing databases are not changed."
+        )
+        if not typer.confirm("Continue?", default=False):
+            raise RecoveryCancelled(["Recovery cancelled; nothing was changed."])
+
+    def runner(settings, svc, state, **kwargs):
+        recover_to_server(
+            settings,
+            svc,
+            state,
+            database=database,
+            snapshot=snapshot,
+            before=before,
+            keep_owners=keep_owners,
+            **kwargs,
+        )
+
     execute_recovery(
-        "restore", service, snapshot, image, True, config, state_dir, timeout, report_path, as_json
+        "recover",
+        service,
+        config,
+        state_dir,
+        timeout,
+        report_path,
+        as_json,
+        runner,
+        STEPS,
+        "new-database",
+        confirm,
     )

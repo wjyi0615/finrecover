@@ -200,3 +200,75 @@ def test_cli_reports_failed_step_and_exit_code(monkeypatch, tmp_path):
     payload = json.loads(out.output)
     assert payload["command"] == "restore" and payload["ok"] is False
     assert payload["result"]["checks"]["Disposable target"]["status"] == "failed"
+
+
+# ---------------------------------------------------------------- server recovery
+
+from datetime import UTC, datetime  # noqa: E402
+
+from finrecover import docker_recovery  # noqa: E402
+from finrecover.docker_recovery import latest_snapshot, parse_before, resolve_snapshot  # noqa: E402
+from finrecover.server_recovery import ServerTarget, default_database_name  # noqa: E402
+
+SNAPSHOTS = [
+    {"snapshot_id": "a" * 64, "snapshot_time": "2026-12-17T23:00:00+00:00"},
+    {"snapshot_id": "b" * 64, "snapshot_time": "2026-12-18T10:00:00+00:00"},
+]
+
+
+def test_before_picks_latest_snapshot_prior_to_incident(monkeypatch):
+    monkeypatch.setattr(docker_recovery, "list_snapshots", lambda *a: SNAPSHOTS)
+    assert latest_snapshot(None, None, None, 1) == "b" * 64
+    before = parse_before("2026-12-18T09:00+00:00")
+    assert latest_snapshot(None, None, None, 1, before) == "a" * 64
+    with pytest.raises(OperationError):
+        latest_snapshot(None, None, None, 1, parse_before("2026-12-01T00:00+00:00"))
+    with pytest.raises(cli.ConfigError):
+        resolve_snapshot(None, None, None, 1, "a" * 64, "2026-12-18")
+    with pytest.raises(cli.ConfigError):
+        parse_before("yesterday")
+
+
+def test_naive_before_time_is_local_time():
+    assert parse_before("2026-12-18T09:00").tzinfo == UTC
+
+
+def test_default_database_name_is_new_and_valid():
+    name = default_database_name("Example-Postgres", datetime(2026, 12, 19, 1, 2, 3, tzinfo=UTC))
+    assert name == "example_postgres_restored_20261219010203"
+    assert default_database_name("9shop").startswith("db_9shop_restored_")
+
+
+@pytest.mark.parametrize("name", ["Shop", "shop;drop", "a" * 64, "", "postgres"])
+def test_server_target_rejects_unsafe_or_maintenance_names(tmp_path, name):
+    url = "postgresql://u:p@127.0.0.1:5432/postgres"
+    with pytest.raises(cli.ConfigError):
+        ServerTarget(url, name, tmp_path, 0)
+
+
+def test_server_target_only_inspects_archives_offline(tmp_path):
+    target = ServerTarget("postgresql://u:p@db:5432/postgres", "shop_new", tmp_path, 1e12)
+    assert target.db_env["PGDATABASE"] == "shop_new"
+    assert target.admin_env["PGDATABASE"] == "postgres"
+    with pytest.raises(OperationError):
+        target.exec(["pg_restore", "--dbname", "shop"], "x")
+    with pytest.raises(OperationError):
+        target.exec(["psql"], "x")
+
+
+def test_recover_cancel_changes_nothing(monkeypatch, tmp_path):
+    config = tmp_path / "finrecover.yaml"
+    config.write_text(TEMPLATE)
+    config.chmod(0o600)
+    called = []
+    monkeypatch.setattr(
+        "finrecover.server_recovery.recover_to_server", lambda *a, **k: called.append(1)
+    )
+    result = CliRunner().invoke(
+        cli.app, ["recover", "example-postgres", "-c", str(config)], input="n\n"
+    )
+    assert result.exit_code == 1 and not called
+    assert "nothing was changed" in result.output
+    assert "FAILED" not in result.output
+    out = CliRunner().invoke(cli.app, ["recover", "example-postgres", "-c", str(config), "--json"])
+    assert out.exit_code == 2 and not called

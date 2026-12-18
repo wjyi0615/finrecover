@@ -14,6 +14,8 @@ No release has been published yet.
 - Synthetic recovery drill on one machine, run in CI on x86-64 and ARM64
 - `verify` and `restore` for your own backups, into a disposable Docker container
   ([ADR 0010](docs/decisions/0010-docker-recovery-target.md))
+- `recover` into a new database on a real server, with `--before` to pick a
+  snapshot from before an incident ([ADR 0011](docs/decisions/0011-recover-into-new-database.md))
 
 ## 0.1.0 Alpha
 
@@ -27,8 +29,9 @@ their own database and get a trustworthy recovery report.
 | A3. Data hashes for any schema | Backup-time row hashes work for common column types, not only the PostgreSQL 15 integer profile, so `Data hash verification` no longer skips |
 | A4. Scheduled drills | A documented cron and GitHub Actions example that runs `backup` then `verify` and fails loudly |
 | A5. Install and release | `pipx install finrecover` from PyPI, a quick start that works in under ten minutes, and a tagged 0.1.0 release |
+| A6. Ransomware-ready storage | A guide and tested setup for an append-only or Object Lock repository the database host cannot delete |
 
-Alpha is ready when A1–A5 are done and at least one person outside the project
+Alpha is ready when A1–A6 are done and at least one person outside the project
 has run `verify` against their own backup.
 
 ## Not planned before Alpha

@@ -48,6 +48,7 @@ Docker 없이 Mac에서 실행하는 방법도 안내 문서에 있습니다.
 | 중단된 백업 처리: 다음 실행이 잠금을 잡고 미완료 작업을 확인 | 지원 |
 | `verify`: 내 스냅샷을 일회용 Docker 컨테이너에 복구해 스키마·행 수를 확인한 뒤 삭제 | 지원 (Docker 필요) |
 | `restore`: `verify`와 같지만 확인용으로 컨테이너를 남김 | 지원 (Docker 필요) |
+| `recover`: 내 서버에 **새 DB**를 만들어 복구하고 검증, 기존 DB는 덮어쓰지 않음 | 지원 (`psql`, `pg_restore`, `CREATEDB` 권한 필요) |
 | 백업 시점 해시와 데이터 비교 | `--capture-evidence`로 만든 백업만 (PostgreSQL 15 정수 프로필) |
 
 운영 데이터를 이 도구 하나로만 보호하지 마세요. PyPI에도 배포하지 않았습니다.
@@ -61,11 +62,29 @@ finrecover verify SERVICE --report recovery-report.json
 ```
 
 복구 대상은 항상 이번 실행을 위해 새로 만든, 네트워크가 없는 컨테이너이고 끝나면
-삭제됩니다. 원본 DB에는 접속하지 않으며, 기존 서버로 복구하는 방법은 없습니다.
+삭제됩니다. 원본 DB에는 접속하지 않습니다.
 `--snapshot ID`로 이전 스냅샷을, `--image`로 아카이브에서 읽은 `postgres:<major>` 대신
 다른 이미지를 고를 수 있습니다. `finrecover restore SERVICE`는 같은 일을 하되
 컨테이너를 남기고 접속 방법을 알려 줍니다.
 [ADR 0010](docs/decisions/0010-docker-recovery-target.md)을 참고하세요.
+
+## 사고 후 복구하기
+
+`recover`는 실제 서버에 데이터를 되살립니다. 항상 새 DB로만 복구합니다.
+
+```sh
+export RECOVERY_DATABASE_URL='postgresql://restorer:...@db2.internal:5432/postgres'
+finrecover recover SERVICE --before 2026-12-18T09:00   # 사고 직전 마지막 스냅샷
+```
+
+같은 이름의 DB가 있으면 시작하지 않고, `pg_restore`가 실패하면 이번에 만든 빈 DB만
+삭제합니다. 복구 계정에는 `CREATEDB` 권한이 필요합니다. `--keep-owners`를 주지 않으면
+객체 소유자는 복구 계정이 됩니다. 확인이 끝나면 애플리케이션 연결을 새 DB로 바꾸세요.
+[ADR 0011](docs/decisions/0011-recover-into-new-database.md)을 참고하세요.
+
+백업이 살아남아야 복구할 수 있습니다. 랜섬웨어에 대비하려면 DB 서버가 지울 수 없는 곳
+(append-only REST 서버, Object Lock을 켠 S3 등)에 Restic 저장소를 두고, 저장소 비밀번호는
+서버 밖에 보관하세요.
 
 ## 복구 훈련 흐름
 

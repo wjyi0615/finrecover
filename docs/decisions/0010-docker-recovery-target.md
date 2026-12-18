@@ -25,7 +25,8 @@ creates for that run:
 - `verify` removes the container and its volumes afterwards; `restore` keeps it
   and prints the commands to inspect and remove it
 
-There is no option to point a restore at an existing server or connection string.
+`restore` and `verify` have no option to point at an existing server. Recovery
+onto a real server is the separate `recover` command ([ADR 0011](0011-recover-into-new-database.md)).
 All archive bytes are checked against the snapshot manifest SHA-256 before the
 container starts. Every attempt is recorded in local history as linked `restore`
 and `verify` jobs.
