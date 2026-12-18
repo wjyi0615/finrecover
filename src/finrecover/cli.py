@@ -346,3 +346,161 @@ def status(
 ) -> None:
     """Show the latest recorded job per service by name. Running does not prove liveness."""
     show_jobs(None, state_dir, limit, as_json)
+
+
+def execute_recovery(
+    command: str,
+    service_name: str,
+    snapshot: str | None,
+    image: str | None,
+    keep: bool,
+    config: Path,
+    state_dir: Path | None,
+    timeout: float,
+    report_path: Path | None,
+    as_json: bool,
+) -> None:
+    import math
+    import signal
+
+    from finrecover.docker_recovery import STEPS, new_report, recover, write_report
+    from finrecover.history import HistoryError
+    from finrecover.process import OperationError
+
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    result = new_report(service_name)
+    code = 0
+    try:
+        if not math.isfinite(timeout):
+            raise ConfigError(["Timeout must be a finite number of seconds."])
+        settings = load_config(config)
+        service = next((s for s in settings.services if s.name == service_name), None)
+        if service is None:
+            raise ConfigError(
+                ["Unknown service; select a service name declared in the configuration."]
+            )
+        recover(
+            settings,
+            service,
+            controller_state(state_dir),
+            snapshot=snapshot,
+            image=image,
+            keep=keep,
+            timeout=timeout,
+            report=result,
+        )
+    except ConfigError as exc:
+        result["failure"] = "; ".join(exc.messages)
+        code = 2
+    except (OperationError, HistoryError) as exc:
+        result.setdefault("failure", str(exc))
+        code = 1
+    except OSError:
+        result["failure"] = "Local I/O failed; check private state permissions and free disk space."
+        code = 1
+    except KeyboardInterrupt:
+        result["failure"] = "Interrupted; the recovery drill did not complete."
+        code = 1
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    if result["status"] != "passed" and not any(
+        check["status"] == "failed" for check in result["checks"].values()
+    ):
+        step = next((n for n in STEPS if result["checks"][n]["status"] == "not_run"), None)
+        if step:
+            result["checks"][step] = {"status": "failed"}
+    if report_path is not None:
+        try:
+            write_report(result, report_path)
+        except OSError:
+            typer.echo("Could not write the report file.", err=True)
+            code = code or 1
+    if as_json:
+        typer.echo(json.dumps({"command": command, "ok": code == 0, "result": result}))
+    else:
+        for name, check in result["checks"].items():
+            typer.echo(f"{name:<25} {check['status'].upper().replace('_', ' ')}")
+        if result["status"] == "passed":
+            typer.echo(
+                f"Restore {result['restore_total_seconds']}s, "
+                f"verification {result['verification_seconds']}s "
+                f"(snapshot {result['snapshot_id'][:12]}, image {result['image']})."
+            )
+        if "failure" in result:
+            typer.echo(result["failure"], err=True)
+        container = result.get("container")
+        if container:
+            typer.echo(f"Container kept: {container['name']}")
+            typer.echo(f"  connect: {container['connect']}")
+            typer.echo(f"  remove:  {container['remove']}")
+        elif result.get("container_removed") is False:
+            typer.echo(
+                "Could not remove the disposable container; "
+                "run: docker ps -a --filter label=io.finrecover.disposable=true",
+                err=True,
+            )
+    raise typer.Exit(code if code else (0 if result["status"] == "passed" else 1))
+
+
+SnapshotOption = Annotated[
+    str | None,
+    typer.Option("--snapshot", help="Full 64-hex snapshot ID. Default: latest for the service."),
+]
+ImageOption = Annotated[
+    str | None,
+    typer.Option(
+        "--image", help="PostgreSQL Docker image. Default: postgres:<major of the dumped server>."
+    ),
+]
+ReportOption = Annotated[
+    Path | None, typer.Option("--report", help="Also write the JSON report to this file.")
+]
+
+
+@app.command()
+def verify(
+    service: str,
+    snapshot: SnapshotOption = None,
+    image: ImageOption = None,
+    config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
+    state_dir: Annotated[
+        Path | None, typer.Option(help="Private controller state directory.")
+    ] = None,
+    timeout: Annotated[
+        float, typer.Option(min=1, max=86400, help="Seconds for the whole drill.")
+    ] = 3600,
+    report_path: ReportOption = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Restore a snapshot into a disposable Docker container, verify it, then remove it."""
+    execute_recovery(
+        "verify", service, snapshot, image, False, config, state_dir, timeout, report_path, as_json
+    )
+
+
+@app.command()
+def restore(
+    service: str,
+    snapshot: SnapshotOption = None,
+    image: ImageOption = None,
+    config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
+    state_dir: Annotated[
+        Path | None, typer.Option(help="Private controller state directory.")
+    ] = None,
+    timeout: Annotated[
+        float, typer.Option(min=1, max=86400, help="Seconds for the whole drill.")
+    ] = 3600,
+    report_path: ReportOption = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Restore and verify like `verify`, but keep the container for inspection.
+
+    Only a new, network-less Docker container is ever written to. Existing
+    databases, including the backup source, are never a restore target.
+    """
+    execute_recovery(
+        "restore", service, snapshot, image, True, config, state_dir, timeout, report_path, as_json
+    )

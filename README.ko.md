@@ -46,10 +46,26 @@ Docker 없이 Mac에서 실행하는 방법도 안내 문서에 있습니다.
 | `backup`, `snapshots`: PostgreSQL Custom Format 덤프를 암호화된 Restic 스냅샷으로 저장 | 지원 |
 | `status`, `history`: 서비스별 작업 이력을 로컬 SQLite에 기록 | 지원 |
 | 중단된 백업 처리: 다음 실행이 잠금을 잡고 미완료 작업을 확인 | 지원 |
-| 격리된 빈 DB로 복구 후 스키마·행 검증 | 합성 데이터 데모와 CI에서만 |
-| 사용자 백업에 대한 `restore`, `verify` 명령 | 배포 환경 검증 전까지 **비활성** ([#7](https://github.com/wjyi0615/finrecover/issues/7)) |
+| `verify`: 내 스냅샷을 일회용 Docker 컨테이너에 복구해 스키마·행 수를 확인한 뒤 삭제 | 지원 (Docker 필요) |
+| `restore`: `verify`와 같지만 확인용으로 컨테이너를 남김 | 지원 (Docker 필요) |
+| 백업 시점 해시와 데이터 비교 | `--capture-evidence`로 만든 백업만 (PostgreSQL 15 정수 프로필) |
 
-운영 데이터 보호 용도로 사용하지 마세요. PyPI에도 배포하지 않았습니다.
+운영 데이터를 이 도구 하나로만 보호하지 마세요. PyPI에도 배포하지 않았습니다.
+
+## 내 백업 검증하기
+
+`backup`으로 스냅샷을 하나 이상 저장한 뒤 Docker를 켜고 실행하세요.
+
+```sh
+finrecover verify SERVICE --report recovery-report.json
+```
+
+복구 대상은 항상 이번 실행을 위해 새로 만든, 네트워크가 없는 컨테이너이고 끝나면
+삭제됩니다. 원본 DB에는 접속하지 않으며, 기존 서버로 복구하는 방법은 없습니다.
+`--snapshot ID`로 이전 스냅샷을, `--image`로 아카이브에서 읽은 `postgres:<major>` 대신
+다른 이미지를 고를 수 있습니다. `finrecover restore SERVICE`는 같은 일을 하되
+컨테이너를 남기고 접속 방법을 알려 줍니다.
+[ADR 0010](docs/decisions/0010-docker-recovery-target.md)을 참고하세요.
 
 ## 복구 훈련 흐름
 
@@ -82,12 +98,11 @@ flowchart LR
 
 **현재는 실험 단계입니다.** 설정 검증과 PostgreSQL Custom Format 백업,
 Restic 암호화 저장·서비스별 스냅샷 조회를 제공합니다. 백업 작업 이력은 로컬 SQLite에
-기록합니다. 복구·검증 명령은 아직 비활성 상태입니다.
+기록합니다. 복구·검증은 일회용 Docker 컨테이너에서만 실행합니다.
 
 [Phase 5.2–5.4 실험](https://github.com/wjyi0615/finrecover/pull/62)에서는
 일회용 Linux 환경과 합성 데이터로 복구, 독립 검증, 작업 이력 연결을 확인했습니다.
-실제 배포 환경은 아직 승인되지 않았습니다. 먼저 [호스트 장애 시 종료 검증](docs/recovery.md#deployment-preflight)에서
-복구 호스트가 멈춰도 기한 안에 쓰기를 차단할 수 있는지 확인해야 합니다.
+이 실험은 설계 검증용으로 남아 있으며, 일회용 컨테이너 대신 별도 복구 호스트로 복구하는 기능은 지원하지 않습니다.
 
 - `finrecover status`로 서비스별 마지막 작업을 조회합니다.
 - `finrecover history SERVICE --limit 10 --json`으로 최근 작업을 조회합니다.

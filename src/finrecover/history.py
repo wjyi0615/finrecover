@@ -466,7 +466,10 @@ def _validate_outcome(status, database, total, verification, failure):
             and verification is None
             and (
                 (status == "running" and failure is None)
-                or (status == "failed" and failure in ("timeout", "cancelled", "mismatch"))
+                or (
+                    status == "failed"
+                    and failure in ("timeout", "cancelled", "mismatch", "tool_failed")
+                )
                 or (
                     status == "indeterminate"
                     and failure in ("timeout", "cancelled", "worker_unconfirmed", "outcome_unknown")

@@ -34,4 +34,13 @@
 - The closed Linux trial now requires administrator enrollment and separate
   OS accounts for database bootstrap and archive inspection.
 
+- `verify` and `restore` are enabled for your own backups. The only restore
+  target is a new, network-less Docker container created for the run
+  ([ADR 0010](docs/decisions/0010-docker-recovery-target.md)). Checks cover
+  archive integrity, `pg_restore`, tables and per-table row counts, plus
+  backup-time hashes when evidence was captured. Restore failures are recorded
+  as `tool_failed` in history; recovery stores created by earlier pre-release
+  trials must be recreated.
+- The roadmap now ends at 0.1.0 Alpha.
+
 No release has been published.

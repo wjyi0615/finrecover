@@ -60,8 +60,8 @@ replaces the previous demo report.
 One trusted account controls this exercise. Its temporary signing policy and
 editable report cannot prove independent producer trust, host fencing or
 protection against cloned credentials. `production_authorized` is always false.
-Installed restore and verify remain unavailable under
-[#7](https://github.com/wjyi0615/finrecover/issues/7).
+To check your own backups instead, use `finrecover verify SERVICE`
+([ADR 0010](../docs/decisions/0010-docker-recovery-target.md)).
 
 ## Native macOS option
 

@@ -42,7 +42,7 @@ CREATE TABLE jobs (
         AND backup_id!=restore_id AND backup_id!=job_id
         AND snapshot_id IS NOT NULL AND archive_sha256 IS NOT NULL
         AND archive_bytes IS NULL AND elapsed_ms IS NULL
-        AND (failure_code IS NULL OR failure_code IN ('timeout','cancelled')
+        AND (failure_code IS NULL OR failure_code IN ('timeout','cancelled','tool_failed')
              OR (status='indeterminate' AND failure_code='outcome_unknown')
              OR (operation='restore' AND status='indeterminate' AND failure_code='worker_unconfirmed')
              OR (operation='verify' AND status='failed' AND failure_code='mismatch'))
