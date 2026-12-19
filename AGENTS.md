@@ -1,19 +1,18 @@
 # FinRecover engineering rules
 
-FinRecover is an experimental, self-hosted, agentless-first operations CLI.
-Recovery readiness is the product direction. Phase 0 established the scaffold.
-Phase 5 Recovery Core targets the v0.1.0 Backup Core Alpha milestone.
-Follow docs/requirements-v0.1.md and ADR 0004. Keep recovery gated by Issue #7.
-Stop after the requested subphase. Planning never authorizes implementation.
+FinRecover is an experimental, self-hosted CLI that answers one question for a
+PostgreSQL database: **can this backup actually be restored, and how fast?**
+It backs up, rehearses restores in isolation, and recovers after an incident.
+Recovery targets follow ADR 0010 (disposable Docker container) and ADR 0011
+(new database on a server). The ROADMAP ends at 0.1.0 Alpha.
 
 ## Engineering and language policy
 
-- Prioritize an installed backup → restore → verify → history workflow. Measure
+- Prioritize the installed backup → verify → recover → history workflow. Measure
   completion by observable outcomes. Narrow support before adding complexity.
-  Never weaken mandatory isolation, authorization or verification.
+  Never weaken isolation, authorization or verification.
 - Reuse tested components. Justify new dependencies with a current requirement.
-  Keep experiments visibly separate from supported commands. Record deferred
-  work without building speculative infrastructure.
+  Keep experiments visibly separate from supported commands.
 - Use English for code, identifiers, comments, technical documentation, branches,
   commits, GitHub issues, PRs, reviews and release notes. Preserve and maintain
   existing Korean documentation, including README.ko.md.
@@ -23,21 +22,19 @@ Stop after the requested subphase. Planning never authorizes implementation.
 ## Work sequence
 
 - Read existing code and documents before changing them. Preserve user changes.
-- Use one Issue with explicit acceptance criteria per independently testable change.
-- After initial repository setup, fetch current main and create a feature branch:
-  `feat/project-bootstrap`, `feat/config-validation`, `fix/restore-target-validation`.
-- Use Conventional Commits. Additional fixes belong on the same PR branch.
-- Before each push: inspect the exact diff and tracked files, run Ruff, tests,
-  Gitleaks, and dependency audit. Stop for exposed secrets. Deleting an exposed
-  secret is insufficient: notify the maintainer, revoke/rotate it, and plan history
-  cleanup with explicit authorization.
-- Initial public repository creation and first push require user approval.
-  Subsequent feature pushes and PRs are allowed within the approved scope.
-- Never merge without user approval. Never force-push, rewrite history, delete a
-  repository, release, or publish a package without separate approval.
-- Do not develop or push features directly on main after initial setup.
-- PRs must state Summary, Motivation, Changes, Related Issue, Acceptance Criteria,
-  Testing, Security Considerations, Breaking Changes, and Known Limitations.
+- Work on a feature branch from current main (`feat/…`, `fix/…`, `docs/…`).
+  Never develop or push directly on main.
+- When the maintainer asks for a change, implement it to a working, tested state
+  in one go. Ask first only when a choice is costly to undo or genuinely ambiguous.
+- Open an Issue for larger features or open questions. Small fixes do not need one.
+- Use Conventional Commits. Follow-up fixes go on the same PR branch.
+- Before each push: inspect the diff, run the required checks below, and stop for
+  exposed secrets. Deleting an exposed secret is not enough: tell the maintainer,
+  rotate it, and plan history cleanup with explicit authorization.
+- Feature pushes and PRs are allowed. Merging, force-pushing, rewriting history,
+  deleting a repository, releasing or publishing a package need separate approval.
+- A PR describes: Summary, Testing (what was actually run), Risks and limitations.
+  Add Breaking changes and Related issue when they apply.
 
 ## Simplicity and maintainability
 
@@ -46,8 +43,8 @@ Stop after the requested subphase. Planning never authorizes implementation.
   factories, managers, providers, adapters, plugin APIs, or empty future modules.
 - Keep names and ownership clear, changes focused, and style consistent.
 - Explain non-obvious intent and constraints in comments; avoid narrating code.
-- Remove unused code, imports, settings and dependencies. Explain each dependency.
-- Record architecture decisions and their concrete tradeoffs in docs/decisions.
+- Remove unused code, imports, settings and dependencies.
+- Record significant architecture decisions and their tradeoffs in docs/decisions.
 - Integrate proven tools; do not reimplement Restic, PostgreSQL or monitoring tools.
 
 ## Reliability and security
@@ -61,12 +58,15 @@ Stop after the requested subphase. Planning never authorizes implementation.
 - Never hide failures behind broad exception handling or retry indefinitely.
 - Plaintext dumps require private directories/files and cleanup on success/failure.
 - Serialize operations per service. Record interrupted jobs honestly; never infer
-  success from an artifact's existence. Document single-controller limitations.
-- Never restore to production or a non-empty target. Connection-string inequality
-  does not prove isolation. Require trustworthy target identity and isolation;
-  uncertainty must stop restoration. Retain SSH host-key validation when implemented.
-- Destructive operations require explicit authorization. Fault experiments and
-  integration tests use disposable infrastructure and synthetic data only.
+  success from an artifact's existence.
+- **Never write into an existing database.** Restore only into a target this run
+  created: a new container (ADR 0010) or a new database whose name did not exist
+  (ADR 0011). If emptiness or ownership of the target is uncertain, stop.
+  On failure, clean up only what this run created.
+- Recovery that writes to a real server requires explicit confirmation by the
+  operator (an interactive prompt or `--yes`).
+- Fault experiments and integration tests use disposable infrastructure and
+  synthetic data only.
 - Treat paths, symlinks, ownership and permissions as security boundaries.
 - CI uses minimum permissions, pinned actions and no production secrets. Never use
   privileged workflows to execute untrusted pull-request code.
@@ -77,10 +77,10 @@ Stop after the requested subphase. Planning never authorizes implementation.
 - Never claim a test, CI run, recovery, benchmark, deployment or user adoption that
   was not observed. Mock tests cannot prove actual database restoration.
 - Fix test failures; do not delete tests or weaken assertions to obtain a pass.
-- Prefer real verification over additional code. Review for unnecessary code after
-  implementation. Code volume and commit count are not measures of progress.
-- Record tested platforms and limitations. Distinguish backup start, consistency
-  point and finish, DB restore duration and service RTO, targets and measurements.
+- Prefer real verification over additional code. Code volume and commit count are
+  not measures of progress.
+- Record tested platforms and limitations. Distinguish DB restore duration from
+  service recovery time.
 
 ## Required checks
 
@@ -94,9 +94,7 @@ Stop after the requested subphase. Planning never authorizes implementation.
 
 `uv build --no-sources`
 
-`gitleaks dir . --redact --no-banner`
-
-`gitleaks git . --redact --no-banner` (after the initial commit exists)
+`gitleaks dir . --redact --no-banner` (CI also runs it; if it cannot run locally, say so)
 
 `uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file /tmp/finrecover-requirements.txt`
 
