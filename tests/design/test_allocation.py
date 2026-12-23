@@ -215,7 +215,7 @@ def test_offline_linux_handoff(monkeypatch):
     import socket
 
     from finrecover.allocation import qualify_closed
-    from finrecover.config import TEMPLATE, parse_config
+    from finrecover.config import TEMPLATE, Recovery, parse_config
     from finrecover.enrollment import (
         REGISTRATION,
         SOCKET,
@@ -226,7 +226,8 @@ def test_offline_linux_handoff(monkeypatch):
     )
 
     incoming = Path("/handoff")
-    service = parse_config(TEMPLATE).services[0]
+    recovery = Recovery(target_env="RECOVERY_DATABASE_URL")
+    service = parse_config(TEMPLATE).services[0].model_copy(update={"recovery": recovery})
     snapshot = (incoming / "snapshot").read_text()
     bundle = (incoming / "bundle").read_bytes()
     assert (

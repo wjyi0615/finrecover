@@ -45,6 +45,7 @@ CREATE TABLE jobs (
         AND (failure_code IS NULL OR failure_code IN ('timeout','cancelled')
              OR (status='indeterminate' AND failure_code='outcome_unknown')
              OR (operation='restore' AND status='indeterminate' AND failure_code='worker_unconfirmed')
+             OR (operation='restore' AND status='failed' AND failure_code='tool_failed')
              OR (operation='verify' AND status='failed' AND failure_code='mismatch'))
         AND (status IN ('running','failed','indeterminate')
              OR (operation='restore' AND status='restored_pending_verification')

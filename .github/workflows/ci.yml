@@ -39,11 +39,12 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/finrecover-wheel/bin/python" dist/*.whl
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/finrecover-wheel/bin/finrecover" --help
-          test "$("$RUNNER_TEMP/finrecover-wheel/bin/finrecover" --version)" = '0.1.0.dev0'
+          test "$("$RUNNER_TEMP/finrecover-wheel/bin/finrecover" --version)" = '0.1.0'
           "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from importlib.resources import files; assert files("finrecover").joinpath("profile.sql").read_bytes()'
+          "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from importlib.resources import files; assert files("finrecover").joinpath("fingerprint.sql").read_bytes() and files("finrecover").joinpath("session.sql").read_bytes()'
           "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from finrecover.history import JOBS_V2; assert JOBS_V2'
           "$RUNNER_TEMP/finrecover-wheel/bin/finrecover" init --json
-          DATABASE_URL=synthetic-only RECOVERY_DATABASE_URL=synthetic-only \
+          DATABASE_URL=synthetic-only \
             RESTIC_REPOSITORY=synthetic-only RESTIC_PASSWORD=synthetic-only \
             "$RUNNER_TEMP/finrecover-wheel/bin/finrecover" validate --json
 
@@ -109,6 +110,104 @@ jobs:
       - name: Remove disposable containers
         if: always()
         run: docker compose -p finrecover-test -f tests/integration/compose.yaml down --volumes --remove-orphans
+
+  verify:
+    name: Verify in Docker / PostgreSQL ${{ matrix.postgres }} / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        postgres: ['14', '16', '18']
+        include:
+          - os: ubuntu-24.04-arm
+            postgres: '16'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_USER: testuser
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: testdb
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U testuser -d testdb" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: '0.13.10'
+          python-version: '3.13'
+          enable-cache: false
+      - name: Install matching PostgreSQL client and Restic
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-common restic
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-client-${{ matrix.postgres }}
+          echo "/usr/lib/postgresql/${{ matrix.postgres }}/bin" >> "$GITHUB_PATH"
+      - run: uv sync --locked --group dev
+      - run: docker pull postgres:${{ matrix.postgres }}
+      - name: Back up, restore into a container and compare
+        env:
+          FINRECOVER_INTEGRATION: '1'
+          FINRECOVER_DOCKER: '1'
+          TEST_DATABASE_URL: postgresql://testuser:disposable-test-only@127.0.0.1:5432/testdb?sslmode=disable
+        run: |
+          umask 077
+          uv run --locked pytest -q --basetemp="$HOME/finrecover-tests" \
+            tests/integration/test_real_fingerprint.py tests/integration/test_real_verify.py \
+            tests/integration/test_real_compare.py \
+            tests/integration/test_real_restore.py
+
+  engines:
+    name: Compare engines / ${{ matrix.mysql }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {mysql: 'mysql:8.4', variable: TEST_MYSQL_URL}
+          - {mysql: 'mariadb:11.4', variable: TEST_MARIADB_URL}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: testuser
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: testdb
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U testuser -d testdb" --health-interval 2s --health-retries 30
+      mysql:
+        image: ${{ matrix.mysql }}
+        env:
+          MYSQL_ROOT_PASSWORD: disposable-mysql-only
+        ports: ['3306:3306']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: '0.13.10'
+          python-version: '3.13'
+          enable-cache: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client restic
+      - run: uv sync --locked --group dev
+      - name: Wait for MySQL
+        run: timeout 90 bash -c 'until (echo > /dev/tcp/127.0.0.1/3306) 2>/dev/null; do sleep 2; done; sleep 15'
+      - name: Compare PostgreSQL with ${{ matrix.mysql }}
+        env:
+          FINRECOVER_INTEGRATION: '1'
+          TEST_DATABASE_URL: postgresql://testuser:disposable-test-only@127.0.0.1:5432/testdb?sslmode=disable
+          VARIABLE: ${{ matrix.variable }}
+        run: |
+          umask 077
+          export "$VARIABLE=mysql://root:disposable-mysql-only@127.0.0.1:3306/x"
+          uv run --locked pytest -q --basetemp="$HOME/finrecover-tests" tests/integration/test_real_engines.py
 
   reboot:
     name: Disposable Linux power cycle

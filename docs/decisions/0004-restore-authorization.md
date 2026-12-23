@@ -1,5 +1,8 @@
 # ADR 0004: Keep database writes disabled pending independent authorization
 
+Superseded by [ADR 0010](0010-disposable-verify.md) for `verify` and
+[ADR 0011](0011-restore-into-new-database.md) for `restore`. Kept as a record.
+
 Status: accepted for the Phase 3.3 gate, Issue #7.
 
 A version-1 Restic snapshot identifies bytes. Anyone able to write the repository

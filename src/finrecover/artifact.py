@@ -13,10 +13,11 @@ from typing import BinaryIO
 
 from finrecover.backup import private_directory, restic_environment
 from finrecover.config import Config, ConfigError
+from finrecover.fingerprint import valid_fingerprint
 from finrecover.process import OperationError, run_tool
 
 MAX_ARCHIVE_BYTES = 32 * 1024**3
-MAX_MANIFEST_BYTES = 64 * 1024
+MAX_MANIFEST_BYTES = 1024 * 1024
 
 
 def strict_json(raw: bytes):
@@ -32,7 +33,7 @@ def strict_json(raw: bytes):
         raise OperationError("Invalid or ambiguous repository metadata.") from None
 
 
-def manifest_digest(raw: bytes, service: str, run: str, size: int) -> str:
+def read_manifest(raw: bytes, service: str, run: str, size: int) -> tuple[str, dict | None]:
     fields = {
         "format_version",
         "service",
@@ -44,12 +45,19 @@ def manifest_digest(raw: bytes, service: str, run: str, size: int) -> str:
         "recovery_point",
     }
     obj = strict_json(raw)
+    fingerprint = None
     try:
+        if not isinstance(obj, dict) or type(obj.get("format_version")) is not int:
+            raise ValueError
+        # Version 2 adds the fingerprint. Version 1 backups remain readable.
+        if obj["format_version"] == 2:
+            fingerprint = obj.pop("fingerprint", None)
+            if not valid_fingerprint(fingerprint):
+                raise ValueError
+        elif obj["format_version"] != 1:
+            raise ValueError
         if (
-            not isinstance(obj, dict)
-            or obj.keys() != fields
-            or type(obj["format_version"]) is not int
-            or obj["format_version"] != 1
+            obj.keys() != fields
             or obj["service"] != service
             or obj["run_id"] != run
             or type(obj["archive_bytes"]) is not int
@@ -64,7 +72,7 @@ def manifest_digest(raw: bytes, service: str, run: str, size: int) -> str:
                 raise ValueError
     except (ValueError, TypeError):
         raise OperationError("Manifest is invalid or does not match this snapshot.") from None
-    return obj["archive_sha256"]
+    return obj["archive_sha256"], fingerprint
 
 
 @contextmanager
@@ -78,14 +86,17 @@ def verified_archive(
     max_bytes: int = MAX_ARCHIVE_BYTES,
 ) -> Iterator[BinaryIO]:
     """Yield a rewound private file descriptor only after confirmed size, format and digest."""
-    with _verified_archive(config, service, snapshot, state, timeout, max_bytes) as (archive, _, _):
+    with _verified_archive(config, service, snapshot, state, timeout, max_bytes) as (
+        archive,
+        *_,
+    ):
         yield archive
 
 
 @contextmanager
 def _verified_archive(
     config: Config, service: str, snapshot: str, state: Path, timeout: float, max_bytes: int
-) -> Iterator[tuple[BinaryIO, str, str]]:
+) -> Iterator[tuple[BinaryIO, str, str, dict | None]]:
     if not re.fullmatch("[a-f0-9]{64}", snapshot):
         raise ConfigError(["A full lowercase 64-hex snapshot ID is required."])
     if not any(item.name == service for item in config.services):
@@ -156,7 +167,7 @@ def _verified_archive(
         )
         if len(raw) != sizes["/manifest.json"]:
             raise OperationError("Manifest size mismatch.")
-        expected = manifest_digest(raw, service, runs[0], size)
+        expected, fingerprint = read_manifest(raw, service, runs[0], size)
 
         def download(write):
             run_tool(
@@ -169,7 +180,7 @@ def _verified_archive(
             )
 
         with checked_copy(work, size, expected, download) as archive:
-            yield archive, runs[0], expected
+            yield archive, runs[0], expected, fingerprint
 
 
 @contextmanager

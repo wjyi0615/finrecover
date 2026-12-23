@@ -25,8 +25,6 @@ services:
   - name: example-postgres
     type: postgresql
     connection_env: DATABASE_URL
-    recovery:
-      target_env: RECOVERY_DATABASE_URL
 storage:
   type: restic
   repository_env: RESTIC_REPOSITORY
@@ -80,8 +78,8 @@ CLI arguments with a safe usage hint.
 ## Doctor
 
 Required readiness checks: Python 3.12+, Linux/macOS ARM64 or AMD64, `pg_dump`,
-`pg_restore`, `psql`, and `restic`. Docker and Docker Compose are optional demo
-tools; their absence does not fail overall readiness. macOS is a development host.
+`pg_restore`, `psql`, and `restic`. Docker is needed only by `verify` and the
+demo, and Docker Compose only by tests; their absence does not fail overall readiness. macOS is a development host.
 Git, gh, uv, pytest and Ruff are developer tools, not installed-CLI requirements.
 
 Each executable is found on the operator's trusted `PATH` and run with fixed

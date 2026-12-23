@@ -1,5 +1,9 @@
 # v0.1.0 acceptance contract
 
+> This describes earlier experiments. The released commands follow
+> [ADR 0010](decisions/0010-disposable-verify.md) for `verify` and
+> [ADR 0011](decisions/0011-restore-into-new-database.md) for `restore`.
+
 The immediate [developer demo](../demo/README.md) uses only generated data and
 two disposable clusters on one machine. Its report covers that single exercise.
 It cannot satisfy deployment admission or the installed CLI release criteria below.

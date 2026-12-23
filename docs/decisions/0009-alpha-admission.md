@@ -1,5 +1,8 @@
 # ADR 0009 — Phase 5.1 recovery admission review
 
+Superseded by [ADR 0010](0010-disposable-verify.md) for `verify` and
+[ADR 0011](0011-restore-into-new-database.md) for `restore`. Kept as a record.
+
 ## Decision
 
 Revised in [#49](https://github.com/wjyi0615/finrecover/issues/49). The earlier

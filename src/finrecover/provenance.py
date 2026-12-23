@@ -139,6 +139,7 @@ def producer_archive(
         archive,
         run,
         digest,
+        _,
     ):
         if signed["run_id"] != run or signed["archive_sha256"] != digest:
             raise OperationError("Producer receipt does not match the verified archive.")

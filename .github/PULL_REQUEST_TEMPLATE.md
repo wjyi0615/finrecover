@@ -1,25 +1,7 @@
-## Summary
-
-## Motivation
-
-## Changes
-
-## Related Issue
-
-Closes #
-
-## Acceptance Criteria
-
-- [ ] Related Issue criteria are met.
+## What and why
 
 ## Testing
 
-List actual commands, outcomes and tested platforms. Identify unexecuted checks.
+Commands, outcomes and platforms. Say what was not run.
 
-## Security Considerations
-
-Include diff/tracked-file review, Gitleaks and dependency audit outcomes.
-
-## Breaking Changes
-
-## Known Limitations
+## Security impact and known limitations

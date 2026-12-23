@@ -1,7 +1,7 @@
 # Security policy
 
-There are no supported production releases. Phase 0 is an experimental CLI scaffold;
-it does not back up or restore data. Security fixes are developed against main.
+There are no supported production releases. FinRecover is an experimental CLI that backs up
+PostgreSQL and restores backups into disposable containers or new databases, never over existing ones. Security fixes are developed against main.
 
 Do not post credentials, production data, exploit payloads or sensitive logs in
 public Issues. Use GitHub's **Security -> Report a vulnerability**

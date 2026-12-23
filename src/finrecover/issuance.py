@@ -132,6 +132,7 @@ def _issue_live(config, work, message, timeout, lock_fd):
         archive,
         run,
         digest,
+        _,
     ):
         _require(run == obj["run_id"] and digest == obj["archive_sha256"])
         check_coverage(archive, obj["expected"], work, timeout, lock_fd)

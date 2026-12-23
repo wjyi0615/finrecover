@@ -4,15 +4,15 @@ build-backend = "hatchling.build"
 
 [project]
 name = "finrecover"
-version = "0.1.0.dev0"
-description = "Lightweight, agentless-first infrastructure operations platform focused on recovery readiness and automation."
+version = "0.1.0"
+description = "Check that restored or migrated data is really the same as the original. PostgreSQL backup, verify and restore, plus comparison with MySQL and MariaDB."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["typer>=0.29.3,<1", "pydantic>=2.14,<3", "PyYAML>=6.0.2,<7"]
+dependencies = ["PyMySQL>=1.2,<2", "typer>=0.29.3,<1", "pydantic>=2.14,<3", "PyYAML>=6.0.2,<7"]
 classifiers = [
-  "Development Status :: 1 - Planning",
+  "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",

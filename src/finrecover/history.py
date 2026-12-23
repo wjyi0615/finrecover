@@ -354,6 +354,19 @@ class History:
         except sqlite3.Error:
             raise HistoryError("Cannot record recovery completion.") from None
 
+    def abandon_recovery(self, service: str) -> None:
+        """Close jobs left by a killed run. Requires the service's verification lock."""
+        try:
+            with self._db:
+                self._db.execute(
+                    "UPDATE jobs SET status='indeterminate',failure_code='outcome_unknown',"
+                    "finished_at=? WHERE service=? AND operation IN ('restore','verify') "
+                    "AND status='running'",
+                    (datetime.now(UTC).isoformat(), service),
+                )
+        except sqlite3.Error:
+            raise HistoryError("Cannot close unfinished verification jobs.") from None
+
     def pending_backup(self, service: str) -> str | None:
         """Read under the service lock. Multiple unfinished jobs are ambiguous."""
         try:
@@ -466,7 +479,10 @@ def _validate_outcome(status, database, total, verification, failure):
             and verification is None
             and (
                 (status == "running" and failure is None)
-                or (status == "failed" and failure in ("timeout", "cancelled", "mismatch"))
+                or (
+                    status == "failed"
+                    and failure in ("timeout", "cancelled", "mismatch", "tool_failed")
+                )
                 or (
                     status == "indeterminate"
                     and failure in ("timeout", "cancelled", "worker_unconfirmed", "outcome_unknown")
@@ -505,7 +521,7 @@ def _public_job(row: sqlite3.Row) -> dict:
             or (restore and status == "verified")
             or (not restore and status == "restored_pending_verification")
             or (restore and row["failure_code"] == "mismatch")
-            or (not restore and row["failure_code"] == "worker_unconfirmed")
+            or (not restore and row["failure_code"] in ("worker_unconfirmed", "tool_failed"))
             or (status == "running" and row["finished_at"] is not None)
             or (status != "running" and not _utc_timestamp(row["finished_at"]))
         ):

@@ -15,7 +15,7 @@ from finrecover.doctor import inspect_environment
 app = typer.Typer(
     add_completion=False,
     pretty_exceptions_enable=False,
-    help="FinRecover — recovery readiness. Experimental CLI and configuration checks.",
+    help="FinRecover — is restored or migrated data the same as the original? Experimental.",
 )
 
 
@@ -122,7 +122,7 @@ def doctor(
         bool, typer.Option("--json", help="Emit structured readiness checks.")
     ] = False,
 ) -> None:
-    """Check Python/platform and backup tools; Docker/Compose are optional demo tools."""
+    """Check Python/platform and backup tools; Docker is needed only by verify."""
     checks = inspect_environment()
     ready = all(check["status"] == "ok" for check in checks if check["required"])
     if as_json:
@@ -153,6 +153,10 @@ def execute_backup_command(
     check_profile: bool = False,
     capture_evidence: bool = False,
     sign_receipt: bool = False,
+    fingerprint: bool = True,
+    snapshot: str | None = None,
+    into: str = "",
+    server: str | None = None,
 ) -> None:
     import math
     import signal
@@ -160,6 +164,8 @@ def execute_backup_command(
     from finrecover.backup import backup_service, list_snapshots
     from finrecover.history import HistoryError
     from finrecover.process import OperationError
+    from finrecover.recheck import VERIFIED, verify_backup
+    from finrecover.restore import RESTORED, restore_backup
 
     def interrupt(signum, frame):
         raise KeyboardInterrupt
@@ -184,17 +190,30 @@ def execute_backup_command(
                 check_profile=check_profile,
                 capture_evidence=capture_evidence,
                 sign_receipt=sign_receipt,
+                fingerprint=fingerprint,
             )
+        elif command == "verify":
+            result = verify_backup(settings, service, state, timeout, snapshot)
+        elif command == "restore":
+            result = restore_backup(settings, service, state, timeout, into, server, snapshot)
         else:
             result = list_snapshots(settings, service, state, timeout)
         ok = not sign_receipt or result["evidence"] == "signed"
+        if command in ("verify", "restore"):
+            ok = result["outcome"] in (VERIFIED, RESTORED)
         if as_json:
             typer.echo(json.dumps({"command": command, "ok": ok, "result": result}))
+        elif command == "verify":
+            show_verification(result)
+        elif command == "restore":
+            show_restore(result)
         else:
             # Only curated output, never repository paths/credentials/raw tool messages.
             typer.echo(json.dumps(result, indent=2))
         if not ok:
-            raise typer.Exit(1)
+            # 3 means that the backup could not be judged, not that it is bad.
+            inconclusive = result.get("outcome") in ("RESTORED_ONLY", "UNSUPPORTED")
+            raise typer.Exit(3 if inconclusive else 1)
     except ConfigError as exc:
         report(command, False, exc.messages, as_json)
         raise typer.Exit(2) from None
@@ -210,10 +229,188 @@ def execute_backup_command(
         )
         raise typer.Exit(1) from None
     except KeyboardInterrupt:
-        report(command, False, ["Operation interrupted; backup success is unconfirmed."], as_json)
+        report(command, False, [f"Operation interrupted; {command} is unconfirmed."], as_json)
         raise typer.Exit(1) from None
     finally:
         signal.signal(signal.SIGTERM, previous)
+
+
+def show_verification(result: dict) -> None:
+    def step(name: str, status: str, detail: str = "") -> None:
+        typer.echo(f"{name:<24} {status:<6} {detail}".rstrip())
+
+    outcome = result["outcome"]
+    typer.echo(f"{result['service']}  {result['snapshot_id'][:12]}  {result['snapshot_time']}\n")
+    step("Backup integrity", "PASS")
+    if "restore_seconds" in result:
+        major, seconds = result["postgres_major"], result["restore_seconds"]
+        step("Restore in container", "PASS", f"PostgreSQL {major}, {seconds:.1f}s")
+        if outcome == "VERIFIED":
+            detail = f"{result['tables']} tables, {result['rows']:,} rows"
+            step("Compare with backup", "PASS", detail)
+        else:
+            step("Compare with backup", "FAIL" if outcome == "FAILED" else "SKIP")
+    else:
+        step("Restore in container", "FAIL" if outcome == "FAILED" else "SKIP")
+    for difference in result["differences"]:
+        typer.echo(f"  - {difference}")
+    typer.echo(f"\n{outcome}")
+    if "message" in result:
+        typer.echo(result["message"])
+
+
+def show_comparison(first: str, second: str, result: dict) -> None:
+    for table in result["tables"]:
+        left, right = table["rows"]
+        counts = f"{left:,} rows" if left == right else f"{left} vs {right} rows"
+        typer.echo(f"{'same' if table['same'] else 'DIFFERENT':<10} {table['table']}  {counts}")
+        if table.get("skipped"):
+            typer.echo(f"           not compared: {', '.join(table['skipped'])}")
+        if table["same"]:
+            continue
+        if table["note"]:
+            typer.echo(f"           {table['note']}")
+        for kind, text in (
+            ("only_first", f"only in {first}"),
+            ("only_second", f"only in {second}"),
+            ("changed", "contents differ"),
+        ):
+            for key in table[kind]:
+                typer.echo(f"           {text}: {key}")
+    for difference in result["schema"]:
+        typer.echo(f"note: {difference}")
+    different = sum(not table["same"] for table in result["tables"])
+    total = len(result["tables"])
+    typer.echo("")
+    if different:
+        typer.echo(f"DIFFERENT ({different} of {total} tables)")
+    elif result["complete"]:
+        typer.echo(f"SAME ({total} tables)")
+    else:
+        typer.echo("INCOMPLETE: no difference found, but some columns were not compared")
+
+
+@app.command()
+def compare(
+    first: Annotated[str, typer.Argument(help="Environment variable with the first URI.")],
+    second: Annotated[str, typer.Argument(help="Environment variable with the second URI.")],
+    limit: Annotated[int, typer.Option(min=0, max=1000, help="Rows to list per table.")] = 10,
+    schema: Annotated[
+        str | None,
+        typer.Option(help="PostgreSQL schema to use when the other side is MySQL or MariaDB."),
+    ] = None,
+    timezone: Annotated[
+        str | None,
+        typer.Option(help="Zone of date and time columns that became zoned, e.g. Asia/Seoul."),
+    ] = None,
+    timeout: Annotated[
+        float, typer.Option(min=0.1, max=86400, help="Seconds per query or snapshot.")
+    ] = 3600,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Check that two databases hold the same rows. Read-only.
+
+    Works with PostgreSQL, MySQL and MariaDB, in any combination.
+
+    Takes the NAMES of environment variables, so passwords stay out of the process list.
+    Stop writes, or let replication catch up, before comparing. Prints primary keys.
+    """
+    from finrecover.compare import compare_databases
+    from finrecover.process import OperationError
+
+    try:
+        result = compare_databases(first, second, timeout, limit, schema, timezone)
+    except ConfigError as exc:
+        report("compare", False, exc.messages, as_json)
+        raise typer.Exit(2) from None
+    except (OperationError, OSError) as exc:
+        message = str(exc) if isinstance(exc, OperationError) else "Local I/O failed."
+        report("compare", False, [message], as_json)
+        # Never 1, which means that the data differs.
+        raise typer.Exit(3) from None
+    if as_json:
+        ok = result["same"] and result["complete"]
+        typer.echo(json.dumps({"command": "compare", "ok": ok, "result": result}))
+    else:
+        show_comparison(first, second, result)
+    if not result["same"]:
+        raise typer.Exit(1)
+    raise typer.Exit(0 if result["complete"] else 3)
+
+
+def show_restore(result: dict) -> None:
+    typer.echo(f"{result['service']}  {result['snapshot_id'][:12]}  {result['snapshot_time']}\n")
+    typer.echo(f"Restored into {result['database']}  {result['restore_seconds']:.1f}s")
+    if "rows" in result:
+        typer.echo(f"Compared with backup  {result['tables']} tables, {result['rows']:,} rows")
+    for difference in result["differences"]:
+        typer.echo(f"  - {difference}")
+    typer.echo(f"\n{result['outcome']}")
+    for note in (result["message"], *result["warnings"]):
+        typer.echo(note)
+
+
+@app.command()
+def restore(
+    service: str,
+    into: Annotated[str, typer.Option(help="Name of the new database. It must not exist.")],
+    server: Annotated[
+        str | None,
+        typer.Option(help="Environment variable with the server URI. Default: the source server."),
+    ] = None,
+    snapshot: Annotated[
+        str | None, typer.Option(help="Snapshot ID or unique prefix. Default: the newest.")
+    ] = None,
+    config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
+    state_dir: Annotated[
+        Path | None, typer.Option(help="Private controller state directory.")
+    ] = None,
+    timeout: Annotated[
+        float, typer.Option(min=0.1, max=86400, help="Seconds per external process.")
+    ] = 3600,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Restore a backup into a NEW database on a server and compare it with the original.
+
+    Never overwrites: it stops if the database exists. You switch the application over yourself.
+    The backup's SQL runs on the server, so use only repositories that you trust.
+    """
+    execute_backup_command(
+        "restore",
+        service,
+        config,
+        state_dir,
+        timeout,
+        as_json,
+        snapshot=snapshot,
+        into=into,
+        server=server,
+    )
+
+
+@app.command()
+def verify(
+    service: str,
+    snapshot: Annotated[
+        str | None, typer.Option(help="Snapshot ID or unique prefix. Default: the newest.")
+    ] = None,
+    config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
+    state_dir: Annotated[
+        Path | None, typer.Option(help="Private controller state directory.")
+    ] = None,
+    timeout: Annotated[
+        float, typer.Option(min=0.1, max=86400, help="Seconds per external process.")
+    ] = 3600,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Restore a backup into a disposable local container and compare it with the original.
+
+    Never connects to the source database or any existing server. Requires Docker.
+    May download the official postgres image.
+    """
+    execute_backup_command(
+        "verify", service, config, state_dir, timeout, as_json, snapshot=snapshot
+    )
 
 
 @app.command()
@@ -240,6 +437,13 @@ def backup(
             help="Check PG15 integer tables. Blocks writes. No restore approval.",
         ),
     ] = False,
+    fingerprint: Annotated[
+        bool,
+        typer.Option(
+            "--fingerprint/--no-fingerprint",
+            help="Record row counts and hashes for later comparison. Reads each table once more.",
+        ),
+    ] = True,
     config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
     state_dir: Annotated[
         Path | None, typer.Option(help="Private controller state directory.")
@@ -260,6 +464,7 @@ def backup(
         check_profile,
         capture_evidence,
         sign_receipt,
+        fingerprint,
     )
 
 
