@@ -51,6 +51,29 @@ uv run finrecover doctor
 DB가 없다면 Docker만으로 `./demo/run-recovery-drill.sh`를 실행해 볼 수 있습니다.
 [합성 데이터 데모](demo/README.md)를 참고하세요.
 
+## 두 데이터베이스 비교
+
+업그레이드나 이전 후 새 DB에 같은 데이터가 있는지 확인합니다.
+
+```sh
+export OLD_DB='postgresql://...' NEW_DB='postgresql://...'
+uv run finrecover compare OLD_DB NEW_DB
+```
+
+```text
+same       shop.customers  20,000 rows
+DIFFERENT  shop.orders  1,000,000 rows
+           contents differ: id=777777
+
+DIFFERENT (1 of 2 tables)
+```
+
+읽기 전용이며 행 수뿐 아니라 내용까지 비교합니다. 먼저 쓰기를 멈추거나 복제가 따라잡게
+하세요. 모든 테이블을 끝까지 읽고, 실행 중에는 양쪽 서버에 스냅샷을 유지하며, 기본 키 값을
+출력합니다. 다른 행을 짚으려면 기본 키가 있고 컬럼 구성과 순서가 같아야 합니다. 시퀀스 값과
+대형 객체 내용은 비교하지 않습니다.
+종료 코드: 같음 0, 다름 1, 입력 오류 2, 비교 불가 3.
+
 ## 현재 지원 범위
 
 | 기능 | 상태 |

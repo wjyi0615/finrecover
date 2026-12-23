@@ -19,6 +19,10 @@ from finrecover.profile import response_chunks
 METHOD = "row-hash-sum-v1"
 # The reader accepts manifests up to 1 MiB. Leave room for the other fields.
 MAX_FINGERPRINT_BYTES = 1000 * 1024
+HERE = Path(__file__).parent
+SESSION = (HERE / "session.sql").read_text(encoding="utf-8")
+SCRIPT = (HERE / "fingerprint.sql").read_text(encoding="utf-8")
+SCRIPT = SCRIPT.replace("-- session.sql is inserted here.\n", SESSION)
 KINDS = {"relations", "columns", "constraints", "triggers", "policies", "functions", "enums"}
 
 
@@ -117,7 +121,7 @@ def capture(
     env: dict[str, str],
     work: Path,
     timeout: float,
-    lock_fd: int,
+    lock_fd: int | None,
     command: Sequence[str] = ("psql",),
 ) -> Iterator[tuple[str, dict] | None]:
     """Yield a held snapshot and its fingerprint, or None if one cannot be taken.
@@ -125,7 +129,6 @@ def capture(
     An unavailable fingerprint must never cost the operator a backup. The caller
     reports it and takes an ordinary dump. A command prefix selects another client.
     """
-    script = Path(__file__).with_name("fingerprint.sql").read_bytes()
     try:
         process = subprocess.Popen(
             [
@@ -139,7 +142,7 @@ def capture(
             cwd=work,
             env=env,
             # An orphaned session must keep the service lock, like other tools.
-            pass_fds=(lock_fd,),
+            pass_fds=() if lock_fd is None else (lock_fd,),
             start_new_session=True,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -153,7 +156,7 @@ def capture(
         try:
             # The script fits in a pipe buffer. The open pipe then keeps the session alive.
             with suppress(BrokenPipeError):
-                process.stdin.write(script)
+                process.stdin.write(SCRIPT.encode())
                 process.stdin.flush()
             data = bytearray()
             for chunk in response_chunks(process, time.monotonic() + timeout):

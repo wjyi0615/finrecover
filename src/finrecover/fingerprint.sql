@@ -6,18 +6,7 @@ BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT set_config(name, '0', true) IS NULL FROM pg_catalog.pg_settings
 WHERE name IN ('idle_in_transaction_session_timeout', 'transaction_timeout') \g /dev/null
 SET LOCAL statement_timeout = :limit_ms;
--- Pin everything that changes how a stored value is rendered as text.
-SET LOCAL search_path = pg_catalog;
-SET LOCAL client_encoding = 'UTF8';
-SET LOCAL standard_conforming_strings = on;
-SET LOCAL row_security = off;
-SET LOCAL TimeZone = 'UTC';
-SET LOCAL DateStyle = 'ISO, YMD';
-SET LOCAL IntervalStyle = 'postgres';
-SET LOCAL extra_float_digits = 1;
-SET LOCAL bytea_output = 'hex';
-SET LOCAL lc_monetary = 'C';
-SET LOCAL xmloption = 'content';
+-- session.sql is inserted here.
 
 SELECT json_build_array('database', pg_export_snapshot(),
   current_setting('server_version_num')::int, current_setting('server_encoding'),

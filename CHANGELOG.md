@@ -34,6 +34,7 @@
 - The closed Linux trial now requires administrator enrollment and separate
   OS accounts for database bootstrap and archive inspection.
 
+- `finrecover compare OLD NEW` compares the rows of two databases and names those that differ.
 - `finrecover verify SERVICE` restores a backup into a disposable local container and
   compares it with the original. Requires Docker.
 - Backups record a fingerprint by default (manifest version 2). Use `--no-fingerprint`

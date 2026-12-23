@@ -252,6 +252,67 @@ def show_verification(result: dict) -> None:
         typer.echo(result["message"])
 
 
+def show_comparison(first: str, second: str, result: dict) -> None:
+    for table in result["tables"]:
+        left, right = table["rows"]
+        counts = f"{left:,} rows" if left == right else f"{left} vs {right} rows"
+        typer.echo(f"{'same' if table['same'] else 'DIFFERENT':<10} {table['table']}  {counts}")
+        if table["same"]:
+            continue
+        if table["note"]:
+            typer.echo(f"           {table['note']}")
+        for kind, text in (
+            ("only_first", f"only in {first}"),
+            ("only_second", f"only in {second}"),
+            ("changed", "contents differ"),
+        ):
+            for key in table[kind]:
+                typer.echo(f"           {text}: {key}")
+    for difference in result["schema"]:
+        typer.echo(f"note: {difference}")
+    different = sum(not table["same"] for table in result["tables"])
+    total = len(result["tables"])
+    typer.echo("")
+    typer.echo(
+        f"DIFFERENT ({different} of {total} tables)" if different else f"SAME ({total} tables)"
+    )
+
+
+@app.command()
+def compare(
+    first: Annotated[str, typer.Argument(help="Environment variable with the first URI.")],
+    second: Annotated[str, typer.Argument(help="Environment variable with the second URI.")],
+    limit: Annotated[int, typer.Option(min=0, max=1000, help="Rows to list per table.")] = 10,
+    timeout: Annotated[
+        float, typer.Option(min=0.1, max=86400, help="Seconds per query or snapshot.")
+    ] = 3600,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Check that two PostgreSQL databases hold the same rows. Read-only.
+
+    Takes the NAMES of environment variables, so passwords stay out of the process list.
+    Stop writes, or let replication catch up, before comparing. Prints primary keys.
+    """
+    from finrecover.compare import compare_databases
+    from finrecover.process import OperationError
+
+    try:
+        result = compare_databases(first, second, timeout, limit)
+    except ConfigError as exc:
+        report("compare", False, exc.messages, as_json)
+        raise typer.Exit(2) from None
+    except (OperationError, OSError) as exc:
+        message = str(exc) if isinstance(exc, OperationError) else "Local I/O failed."
+        report("compare", False, [message], as_json)
+        # Never 1, which means that the data differs.
+        raise typer.Exit(3) from None
+    if as_json:
+        typer.echo(json.dumps({"command": "compare", "ok": result["same"], "result": result}))
+    else:
+        show_comparison(first, second, result)
+    raise typer.Exit(0 if result["same"] else 1)
+
+
 @app.command()
 def verify(
     service: str,

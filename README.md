@@ -51,6 +51,29 @@ uv run finrecover doctor
 No database at hand? `./demo/run-recovery-drill.sh` needs only Docker. See the
 [synthetic drill](demo/README.md).
 
+## Compare two databases
+
+After an upgrade or a move, check that the new database holds the same rows:
+
+```sh
+export OLD_DB='postgresql://...' NEW_DB='postgresql://...'
+uv run finrecover compare OLD_DB NEW_DB
+```
+
+```text
+same       shop.customers  20,000 rows
+DIFFERENT  shop.orders  1,000,000 rows
+           contents differ: id=777777
+
+DIFFERENT (1 of 2 tables)
+```
+
+It is read-only and compares contents, not only row counts. Stop writes or let replication
+catch up first. It reads every table in full, holds a snapshot on both servers while it runs,
+and prints primary keys. Rows can be named only if the table has a primary key and the same
+columns in the same order. Sequences and large object contents are not compared.
+Exit 0 means same, 1 different, 2 invalid input, 3 could not compare.
+
 ## What works today
 
 | Capability | Status |
