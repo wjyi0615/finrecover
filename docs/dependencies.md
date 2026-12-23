@@ -5,7 +5,8 @@ package licenses, not a substitute for reviewing redistribution notices when pac
 third-party binaries. FinRecover does not vendor PostgreSQL or Restic.
 
 Typer, Pydantic and PyYAML are direct runtime dependencies for CLI, schema and safe
-YAML loading. pytest, Ruff and pip-audit are development tools. Rich is already a
+YAML loading. PyMySQL (pure Python) reads MySQL and MariaDB in one consistent snapshot for
+`compare`. pytest, Ruff and pip-audit are development tools. Rich is already a
 Typer dependency and its ANSI parser is used by help-output tests.
 Hatchling is an isolated build dependency (MIT). Revisit its resolved version at release.
 
@@ -40,6 +41,7 @@ Hatchling is an isolated build dependency (MIT). Revisit its resolved version at
 | Pygments | 2.21.0 | BSD-2-Clause |
 | PyYAML | 6.0.4 | MIT |
 | pyparsing | 3.3.3 | MIT |
+| PyMySQL | 1.2.4 | MIT |
 | pytest | 9.2.0 | MIT |
 | requests | 2.34.2 | Apache-2.0 |
 | rich | 15.0.0 | MIT |

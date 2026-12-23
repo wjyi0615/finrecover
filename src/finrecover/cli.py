@@ -257,6 +257,8 @@ def show_comparison(first: str, second: str, result: dict) -> None:
         left, right = table["rows"]
         counts = f"{left:,} rows" if left == right else f"{left} vs {right} rows"
         typer.echo(f"{'same' if table['same'] else 'DIFFERENT':<10} {table['table']}  {counts}")
+        if table.get("skipped"):
+            typer.echo(f"           not compared: {', '.join(table['skipped'])}")
         if table["same"]:
             continue
         if table["note"]:
@@ -273,9 +275,12 @@ def show_comparison(first: str, second: str, result: dict) -> None:
     different = sum(not table["same"] for table in result["tables"])
     total = len(result["tables"])
     typer.echo("")
-    typer.echo(
-        f"DIFFERENT ({different} of {total} tables)" if different else f"SAME ({total} tables)"
-    )
+    if different:
+        typer.echo(f"DIFFERENT ({different} of {total} tables)")
+    elif result["complete"]:
+        typer.echo(f"SAME ({total} tables)")
+    else:
+        typer.echo("INCOMPLETE: no difference found, but some columns were not compared")
 
 
 @app.command()
@@ -283,12 +288,22 @@ def compare(
     first: Annotated[str, typer.Argument(help="Environment variable with the first URI.")],
     second: Annotated[str, typer.Argument(help="Environment variable with the second URI.")],
     limit: Annotated[int, typer.Option(min=0, max=1000, help="Rows to list per table.")] = 10,
+    schema: Annotated[
+        str | None,
+        typer.Option(help="PostgreSQL schema to use when the other side is MySQL or MariaDB."),
+    ] = None,
+    timezone: Annotated[
+        str | None,
+        typer.Option(help="Zone of date and time columns that became zoned, e.g. Asia/Seoul."),
+    ] = None,
     timeout: Annotated[
         float, typer.Option(min=0.1, max=86400, help="Seconds per query or snapshot.")
     ] = 3600,
     as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
-    """Check that two PostgreSQL databases hold the same rows. Read-only.
+    """Check that two databases hold the same rows. Read-only.
+
+    Works with PostgreSQL, MySQL and MariaDB, in any combination.
 
     Takes the NAMES of environment variables, so passwords stay out of the process list.
     Stop writes, or let replication catch up, before comparing. Prints primary keys.
@@ -297,7 +312,7 @@ def compare(
     from finrecover.process import OperationError
 
     try:
-        result = compare_databases(first, second, timeout, limit)
+        result = compare_databases(first, second, timeout, limit, schema, timezone)
     except ConfigError as exc:
         report("compare", False, exc.messages, as_json)
         raise typer.Exit(2) from None
@@ -307,10 +322,13 @@ def compare(
         # Never 1, which means that the data differs.
         raise typer.Exit(3) from None
     if as_json:
-        typer.echo(json.dumps({"command": "compare", "ok": result["same"], "result": result}))
+        ok = result["same"] and result["complete"]
+        typer.echo(json.dumps({"command": "compare", "ok": ok, "result": result}))
     else:
         show_comparison(first, second, result)
-    raise typer.Exit(0 if result["same"] else 1)
+    if not result["same"]:
+        raise typer.Exit(1)
+    raise typer.Exit(0 if result["complete"] else 3)
 
 
 @app.command()

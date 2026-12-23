@@ -1,16 +1,46 @@
 # FinRecover
 
-**Don't just back up. Be ready to recover.**
+**데이터가 정말 같은가?**
 
-FinRecover는 실험 단계의 Python CLI입니다. PostgreSQL을 암호화된 Restic 스냅샷으로
-백업하고, 백업을 격리된 새 데이터베이스에 복구해 백업한 데이터가 그대로 돌아오는지
-확인합니다.
-
-Restic은 스냅샷 파일이 손상되지 않았음을 확인할 수 있지만, 데이터베이스가 실제로
-복구되는지, 올바른 시점으로 복구되는지는 알려 주지 않습니다. FinRecover는 복구된
-스키마와 행 해시를 백업 시점에 기록한 기대값과 비교합니다.
+FinRecover는 실험 단계의 명령줄 도구입니다. 이전이나 업그레이드 후 두 데이터베이스를 행 단위로
+비교하고, PostgreSQL 백업이 원래 데이터 그대로 복구되는지 확인합니다.
 
 [English](README.md) · [로드맵](ROADMAP.md) · [설계](docs/architecture.md)
+
+## 두 데이터베이스 비교
+
+업그레이드나 이전 후 새 DB에 같은 데이터가 있는지 확인합니다. PostgreSQL, MySQL, MariaDB를
+어떤 조합으로든 비교할 수 있습니다.
+
+```sh
+export OLD_DB='mysql://USER:PASSWORD@HOST:3306/shop'
+export NEW_DB='postgresql://USER:PASSWORD@HOST:5432/shop'
+uv run finrecover compare OLD_DB NEW_DB --timezone Asia/Seoul
+```
+
+```text
+DIFFERENT  customers  20,000 rows
+           only in OLD_DB: id=500
+           only in NEW_DB: id=99999
+DIFFERENT  orders  500,000 rows
+           contents differ: id=77777 (amount)
+
+DIFFERENT (2 of 2 tables)
+```
+
+행 수는 같아서 개수만 세면 세 가지 모두 놓칩니다. 읽기 전용이며, PostgreSQL을 비교할 때만
+`psql`이 필요합니다.
+
+- 먼저 쓰기를 멈추거나 복제가 따라잡게 하세요. 모든 테이블을 끝까지 읽습니다.
+- 엔진이 다르면 실수, JSON, 배열은 정확히 같은 형태로 맞출 수 없습니다. `not compared`로 표시하고
+  결과도 `SAME`이 아니라 `INCOMPLETE`로 끝냅니다.
+- 시간대 없는 날짜·시각이 `timestamptz`로 바뀌었다면 이전 도구를 실행한 시간대를
+  `--timezone`으로 알려 주세요.
+- 다른 행은 기본 키로 표시하므로 출력에 키 값이 나옵니다. 기본 키가 없는 테이블은 비교는 하지만
+  어느 행인지 짚지 못합니다.
+- MySQL 테이블은 InnoDB여야 일관되게 읽습니다. 시퀀스, 자동 증가 값, 대형 객체는 비교하지 않습니다.
+
+종료 코드: 같음 0, 다름 1, 입력 오류 2, 일부 비교 못 함 또는 비교 불가 3.
 
 ## 이 백업, 진짜 복구될까?
 
@@ -51,34 +81,12 @@ uv run finrecover doctor
 DB가 없다면 Docker만으로 `./demo/run-recovery-drill.sh`를 실행해 볼 수 있습니다.
 [합성 데이터 데모](demo/README.md)를 참고하세요.
 
-## 두 데이터베이스 비교
-
-업그레이드나 이전 후 새 DB에 같은 데이터가 있는지 확인합니다.
-
-```sh
-export OLD_DB='postgresql://...' NEW_DB='postgresql://...'
-uv run finrecover compare OLD_DB NEW_DB
-```
-
-```text
-same       shop.customers  20,000 rows
-DIFFERENT  shop.orders  1,000,000 rows
-           contents differ: id=777777
-
-DIFFERENT (1 of 2 tables)
-```
-
-읽기 전용이며 행 수뿐 아니라 내용까지 비교합니다. 먼저 쓰기를 멈추거나 복제가 따라잡게
-하세요. 모든 테이블을 끝까지 읽고, 실행 중에는 양쪽 서버에 스냅샷을 유지하며, 기본 키 값을
-출력합니다. 다른 행을 짚으려면 기본 키가 있고 컬럼 구성과 순서가 같아야 합니다. 시퀀스 값과
-대형 객체 내용은 비교하지 않습니다.
-종료 코드: 같음 0, 다름 1, 입력 오류 2, 비교 불가 3.
-
 ## 현재 지원 범위
 
 | 기능 | 상태 |
 | --- | --- |
 | `backup`, `snapshots`: PostgreSQL 덤프를 암호화된 Restic 스냅샷으로 저장 | 지원 |
+| `compare`: PostgreSQL, MySQL, MariaDB를 어떤 조합으로든 비교 | 지원 |
 | `verify`: 일회용 컨테이너에 복구해 비교 | 지원 |
 | `status`, `history`: 작업 이력을 로컬 SQLite에 기록 | 지원 |
 | 기존 서버로 복구 | 미지원 ([#7](https://github.com/wjyi0615/finrecover/issues/7)) |

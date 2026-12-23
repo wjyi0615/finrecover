@@ -22,6 +22,7 @@ MAX_FINGERPRINT_BYTES = 1000 * 1024
 HERE = Path(__file__).parent
 SESSION = (HERE / "session.sql").read_text(encoding="utf-8")
 SCRIPT = (HERE / "fingerprint.sql").read_text(encoding="utf-8")
+HOLD = SCRIPT.partition("-- session.sql")[0] + "SELECT to_json(pg_export_snapshot());\n\\echo END\n"
 SCRIPT = SCRIPT.replace("-- session.sql is inserted here.\n", SESSION)
 KINDS = {"relations", "columns", "constraints", "triggers", "policies", "functions", "enums"}
 
@@ -123,6 +124,8 @@ def capture(
     timeout: float,
     lock_fd: int | None,
     command: Sequence[str] = ("psql",),
+    *,
+    snapshot_only: bool = False,
 ) -> Iterator[tuple[str, dict] | None]:
     """Yield a held snapshot and its fingerprint, or None if one cannot be taken.
 
@@ -156,15 +159,15 @@ def capture(
         try:
             # The script fits in a pipe buffer. The open pipe then keeps the session alive.
             with suppress(BrokenPipeError):
-                process.stdin.write(SCRIPT.encode())
+                process.stdin.write((HOLD if snapshot_only else SCRIPT).encode())
                 process.stdin.flush()
             data = bytearray()
             for chunk in response_chunks(process, time.monotonic() + timeout):
                 data += chunk
                 if len(data) > MAX_FINGERPRINT_BYTES:
                     raise OperationError("Backup fingerprint exceeds its size limit.")
-            captured = _parse(bytes(data))
-        except OperationError:
+            captured = (json.loads(data), {}) if snapshot_only else _parse(bytes(data))
+        except (OperationError, ValueError):
             # Release its locks before the ordinary dump starts.
             _stop(process)
         yield captured

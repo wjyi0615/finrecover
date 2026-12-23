@@ -38,7 +38,7 @@ def test_compare_names_missing_extra_and_changed_rows(database):  # noqa: F811
     result = compare(setup_, old, new, 1)["result"]
     different = {t["table"].split(".")[1]: t for t in result["tables"] if not t["same"]}
     assert set(different) == {"pair", "orders", "no_key", "child", "added"}
-    assert different["pair"]["changed"] == ["id=7, Tenant=it's"]
+    assert different["pair"]["changed"] == ["id=7, Tenant=it's (r)"]
     orders = different["orders"]
     # Equal counts would hide this from a row-count check.
     assert orders["rows"] == [5000, 5000]

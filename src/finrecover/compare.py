@@ -1,4 +1,7 @@
-"""Compare the rows of two live databases, then locate the ones that differ."""
+"""Compare the rows of two PostgreSQL databases, then locate the ones that differ.
+
+canonical.py handles pairs that involve MySQL or MariaDB.
+"""
 
 import json
 import os
@@ -26,22 +29,26 @@ def _literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def database_uri(name: str) -> str:
+    value = os.environ.get(name, "")
+    if not re.fullmatch("[A-Za-z_][A-Za-z0-9_]*", name) or not value.strip():
+        raise ConfigError(["Pass the names of two environment variables that hold database URIs."])
+    return value
+
+
 class Side:
     """One database, always read from the snapshot that its fingerprint used."""
 
     def __init__(self, name: str, work: Path, timeout: float):
-        value = os.environ.get(name, "")
-        if not re.fullmatch("[A-Za-z_][A-Za-z0-9_]*", name) or not value.strip():
-            raise ConfigError(
-                ["Pass the names of two environment variables that hold PostgreSQL URIs."]
-            )
         work.mkdir(mode=0o700)
         self.name, self.work, self.timeout = name, work, timeout
-        self.env = postgres_environment(value, work)
+        self.env = postgres_environment(database_uri(name), work)
         self.snapshot = ""
 
-    def open(self, stack: ExitStack) -> dict:
-        captured = stack.enter_context(capture(self.env, self.work, self.timeout, None))
+    def open(self, stack: ExitStack, *, snapshot_only: bool = False) -> dict:
+        captured = stack.enter_context(
+            capture(self.env, self.work, self.timeout, None, snapshot_only=snapshot_only)
+        )
         if captured is None:
             raise OperationError(
                 f"Cannot read {self.name}. Check the address, SELECT permission on every table, "
@@ -88,6 +95,12 @@ def _both(pool: ThreadPoolExecutor, sides, function) -> list:
     return list(pool.map(function, sides))
 
 
+def _changed(names: list[str], before: str, after: str) -> str:
+    pairs = zip(names, before.split(","), after.split(","), strict=True)
+    changed = [name for name, old, new in pairs if old != new]
+    return f" ({', '.join(changed)})"
+
+
 def _locate(pool, sides, schema: str, table: str, rows: int, limit: int) -> dict:
     found = {"only_first": [], "only_second": [], "changed": [], "note": None}
     (left, key), (right, other) = _both(pool, sides, lambda side: side.columns(schema, table))
@@ -117,8 +130,14 @@ def _locate(pool, sides, schema: str, table: str, rows: int, limit: int) -> dict
     )
     unequal = sorted(b for b in first.keys() | second.keys() if first.get(b) != second.get(b))
     chosen = unequal[:MAX_OPEN_BUCKETS]
+    # json_build_array takes at most 100 arguments, so concatenate the column hashes instead.
+    names = [name for name, _ in left]
+    hashes = " || ',' || ".join(
+        f"coalesce(hashtextextended(r.{_quote(name)}::text COLLATE \"C\", 0)::text, '')"
+        for name in names
+    )
     detail = (
-        f"SELECT json_build_array({identity}, {content}::text) FROM {relation} "
+        f"SELECT json_build_array({identity}, {hashes}) FROM {relation} "
         f"WHERE {bucket} IN ({', '.join(map(str, chosen))})"
     )
     first, second = (dict(side) for side in _both(pool, sides, lambda side: side.query(detail)))
@@ -129,17 +148,32 @@ def _locate(pool, sides, schema: str, table: str, rows: int, limit: int) -> dict
         ("changed", {k for k in first.keys() & second.keys() if first[k] != second[k]}),
     ):
         exact = exact and len(keys) <= limit
-        ordered = sorted((json.loads(k) for k in keys), key=lambda k: [(len(v), v) for v in k])
+        ordered = sorted(keys, key=lambda k: [(len(v), v) for v in json.loads(k)])
         found[name] = [
-            ", ".join(f"{column}={value}" for column, value in zip(key, values, strict=True))
-            for values in ordered[:limit]
+            ", ".join(f"{column}={value}" for column, value in zip(key, json.loads(k), strict=True))
+            + (_changed(names, first[k], second[k]) if name == "changed" else "")
+            for k in ordered[:limit]
         ]
     if not exact:
         found["note"] = "Showing some of the different rows. There are more."
     return found
 
 
-def compare_databases(first: str, second: str, timeout: float, limit: int) -> dict:
+def compare_databases(
+    first: str,
+    second: str,
+    timeout: float,
+    limit: int,
+    schema: str | None = None,
+    zone: str | None = None,
+) -> dict:
+    schemes = {database_uri(name).partition(":")[0] for name in (first, second)}
+    if schemes & {"mysql", "mariadb"}:
+        from finrecover.canonical import compare_engines
+
+        return compare_engines(first, second, timeout, limit, schema, zone)
+    if schema is not None or zone is not None:
+        raise ConfigError(["--schema and --timezone apply only to pairs with MySQL or MariaDB."])
     with (
         TemporaryDirectory(prefix="finrecover-compare-") as temporary,
         ExitStack() as stack,
@@ -174,4 +208,5 @@ def compare_databases(first: str, second: str, timeout: float, limit: int) -> di
         for field in ("encoding", "extensions", "large_objects"):
             if prints[0][field] != prints[1][field]:
                 notes.append(f"{field.replace('_', ' ')} differ")
-        return {"same": all(t["same"] for t in tables), "tables": tables, "schema": notes}
+        same = all(t["same"] for t in tables)
+        return {"same": same, "complete": True, "tables": tables, "schema": notes}
