@@ -1,8 +1,8 @@
 # Recovery safety design
 
-> `finrecover verify` follows [ADR 0010](decisions/0010-disposable-verify.md), not the
-> admission conditions below. Those apply to restoring into an existing server, which
-> remains disabled.
+> This describes earlier experiments. The released commands follow
+> [ADR 0010](decisions/0010-disposable-verify.md) for `verify` and
+> [ADR 0011](decisions/0011-restore-into-new-database.md) for `restore`.
 
 This is a design constraint, not an implemented recovery feature or runbook.
 Do not execute a production restore with this scaffold.

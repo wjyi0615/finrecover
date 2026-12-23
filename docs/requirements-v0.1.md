@@ -1,8 +1,8 @@
 # v0.1.0 acceptance contract
 
-> `finrecover verify` follows [ADR 0010](decisions/0010-disposable-verify.md), not the
-> admission conditions below. Those apply to restoring into an existing server, which
-> remains disabled.
+> This describes earlier experiments. The released commands follow
+> [ADR 0010](decisions/0010-disposable-verify.md) for `verify` and
+> [ADR 0011](decisions/0011-restore-into-new-database.md) for `restore`.
 
 The immediate [developer demo](../demo/README.md) uses only generated data and
 two disposable clusters on one machine. Its report covers that single exercise.

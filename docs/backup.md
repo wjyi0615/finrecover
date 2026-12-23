@@ -188,6 +188,26 @@ roles, cluster roles, ownership and grants, sequence positions, large object con
 function bodies and constraint expressions. Differences in these are not reported.
 See [ADR 0010](decisions/0010-disposable-verify.md) for the isolation and its limits.
 
+## Restore a backup
+
+```sh
+finrecover restore example-postgres --into example_restored
+finrecover restore example-postgres --into example_restored --server RECOVERY_SERVER
+```
+
+The server comes from `--server`, then `recovery.target_env` in the configuration, then the
+service's own connection. The load uses a database named `finrecover_ID` and renames it at the end.
+
+| Outcome | Meaning | Exit |
+| --- | --- | --- |
+| `RESTORED` | The new database exists and matches the backup | 0 |
+| `DIFFERENT` | Loaded, but differs. Kept under its temporary name only | 1 |
+| `RESTORED_ONLY` | The new database exists. The backup has no fingerprint to compare | 3 |
+
+Exit 1 with `messages` means that nothing was restored. If the server was unreachable during
+cleanup, a warning names the temporary database to drop. See
+[ADR 0011](decisions/0011-restore-into-new-database.md).
+
 ## Security and failure boundaries
 
 The controller, parent directories, PATH and tool binaries are trusted. Default

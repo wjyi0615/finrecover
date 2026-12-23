@@ -1,6 +1,7 @@
 # ADR 0009 — Phase 5.1 recovery admission review
 
-Superseded for `verify` by [ADR 0010](0010-disposable-verify.md). In force for existing servers.
+Superseded by [ADR 0010](0010-disposable-verify.md) for `verify` and
+[ADR 0011](0011-restore-into-new-database.md) for `restore`. Kept as a record.
 
 ## Decision
 

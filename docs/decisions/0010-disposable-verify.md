@@ -15,7 +15,7 @@ The existing signed profile also accepts integer columns on PostgreSQL 15 only.
 `verify` creates its own target, uses it once and removes it. There is no option,
 setting or environment variable that names a restore target, so there is no route
 to a production database. This removes the risk that ADR 0004 guards against.
-Restoring into an existing server stays closed under ADR 0004 and #7.
+[ADR 0011](0011-restore-into-new-database.md) covers restoring on a real server.
 
 The archive is untrusted SQL. The container runs as `postgres` with no network,
 no published port, no host mount, no capabilities, `no-new-privileges`, and memory

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — 0.1.0.dev0
+## 0.1.0 (not yet published)
 
 - Phase 0 development scaffold: CLI help/version, packaging, checks and CI.
 - English/Korean documentation, architecture, roadmap and security/contribution policies.
@@ -36,10 +36,10 @@
 
 - `finrecover compare OLD NEW` compares the rows of two PostgreSQL, MySQL or MariaDB databases
   and names the rows and columns that differ.
+- `finrecover restore SERVICE --into NAME` restores into a new database and never overwrites.
 - `finrecover verify SERVICE` restores a backup into a disposable local container and
   compares it with the original. Requires Docker.
 - Backups record a fingerprint by default (manifest version 2). Use `--no-fingerprint`
   to skip it. Version 1 backups remain readable and verify as `RESTORED_ONLY`.
 - `services[].recovery` is optional and no longer part of the generated configuration.
 
-No release has been published.

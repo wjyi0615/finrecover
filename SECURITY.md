@@ -1,7 +1,7 @@
 # Security policy
 
 There are no supported production releases. FinRecover is an experimental CLI that backs up
-PostgreSQL and restores backups only into disposable local containers. Security fixes are developed against main.
+PostgreSQL and restores backups into disposable containers or new databases, never over existing ones. Security fixes are developed against main.
 
 Do not post credentials, production data, exploit payloads or sensitive logs in
 public Issues. Use GitHub's **Security -> Report a vulnerability**

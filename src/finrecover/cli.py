@@ -15,7 +15,7 @@ from finrecover.doctor import inspect_environment
 app = typer.Typer(
     add_completion=False,
     pretty_exceptions_enable=False,
-    help="FinRecover — recovery readiness. Experimental CLI and configuration checks.",
+    help="FinRecover — check that restored or migrated data is the same as the original.",
 )
 
 
@@ -155,6 +155,8 @@ def execute_backup_command(
     sign_receipt: bool = False,
     fingerprint: bool = True,
     snapshot: str | None = None,
+    into: str = "",
+    server: str | None = None,
 ) -> None:
     import math
     import signal
@@ -163,6 +165,7 @@ def execute_backup_command(
     from finrecover.history import HistoryError
     from finrecover.process import OperationError
     from finrecover.recheck import VERIFIED, verify_backup
+    from finrecover.restore import RESTORED, restore_backup
 
     def interrupt(signum, frame):
         raise KeyboardInterrupt
@@ -191,21 +194,25 @@ def execute_backup_command(
             )
         elif command == "verify":
             result = verify_backup(settings, service, state, timeout, snapshot)
+        elif command == "restore":
+            result = restore_backup(settings, service, state, timeout, into, server, snapshot)
         else:
             result = list_snapshots(settings, service, state, timeout)
         ok = not sign_receipt or result["evidence"] == "signed"
-        if command == "verify":
-            ok = result["outcome"] == VERIFIED
+        if command in ("verify", "restore"):
+            ok = result["outcome"] in (VERIFIED, RESTORED)
         if as_json:
             typer.echo(json.dumps({"command": command, "ok": ok, "result": result}))
         elif command == "verify":
             show_verification(result)
+        elif command == "restore":
+            show_restore(result)
         else:
             # Only curated output, never repository paths/credentials/raw tool messages.
             typer.echo(json.dumps(result, indent=2))
         if not ok:
             # 3 means that the backup could not be judged, not that it is bad.
-            inconclusive = command == "verify" and result["outcome"] != "FAILED"
+            inconclusive = result.get("outcome") in ("RESTORED_ONLY", "UNSUPPORTED")
             raise typer.Exit(3 if inconclusive else 1)
     except ConfigError as exc:
         report(command, False, exc.messages, as_json)
@@ -329,6 +336,56 @@ def compare(
     if not result["same"]:
         raise typer.Exit(1)
     raise typer.Exit(0 if result["complete"] else 3)
+
+
+def show_restore(result: dict) -> None:
+    typer.echo(f"{result['service']}  {result['snapshot_id'][:12]}  {result['snapshot_time']}\n")
+    typer.echo(f"Restored into {result['database']}  {result['restore_seconds']:.1f}s")
+    if "rows" in result:
+        typer.echo(f"Compared with backup  {result['tables']} tables, {result['rows']:,} rows")
+    for difference in result["differences"]:
+        typer.echo(f"  - {difference}")
+    typer.echo(f"\n{result['outcome']}")
+    for note in (result["message"], *result["warnings"]):
+        typer.echo(note)
+
+
+@app.command()
+def restore(
+    service: str,
+    into: Annotated[str, typer.Option(help="Name of the new database. It must not exist.")],
+    server: Annotated[
+        str | None,
+        typer.Option(help="Environment variable with the server URI. Default: the source server."),
+    ] = None,
+    snapshot: Annotated[
+        str | None, typer.Option(help="Snapshot ID or unique prefix. Default: the newest.")
+    ] = None,
+    config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
+    state_dir: Annotated[
+        Path | None, typer.Option(help="Private controller state directory.")
+    ] = None,
+    timeout: Annotated[
+        float, typer.Option(min=0.1, max=86400, help="Seconds per external process.")
+    ] = 3600,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Restore a backup into a NEW database on a server and compare it with the original.
+
+    Never overwrites: it stops if the database exists. You switch the application over yourself.
+    The backup's SQL runs on the server, so use only repositories that you trust.
+    """
+    execute_backup_command(
+        "restore",
+        service,
+        config,
+        state_dir,
+        timeout,
+        as_json,
+        snapshot=snapshot,
+        into=into,
+        server=server,
+    )
 
 
 @app.command()

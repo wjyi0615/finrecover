@@ -39,7 +39,7 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/finrecover-wheel/bin/python" dist/*.whl
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/finrecover-wheel/bin/finrecover" --help
-          test "$("$RUNNER_TEMP/finrecover-wheel/bin/finrecover" --version)" = '0.1.0.dev0'
+          test "$("$RUNNER_TEMP/finrecover-wheel/bin/finrecover" --version)" = '0.1.0'
           "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from importlib.resources import files; assert files("finrecover").joinpath("profile.sql").read_bytes()'
           "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from importlib.resources import files; assert files("finrecover").joinpath("fingerprint.sql").read_bytes() and files("finrecover").joinpath("session.sql").read_bytes()'
           "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from finrecover.history import JOBS_V2; assert JOBS_V2'
@@ -159,7 +159,8 @@ jobs:
           umask 077
           uv run --locked pytest -q --basetemp="$HOME/finrecover-tests" \
             tests/integration/test_real_fingerprint.py tests/integration/test_real_verify.py \
-            tests/integration/test_real_compare.py
+            tests/integration/test_real_compare.py \
+            tests/integration/test_real_restore.py
 
   engines:
     name: Compare engines / ${{ matrix.mysql }}

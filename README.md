@@ -1,11 +1,50 @@
 # FinRecover
 
-**Is the data really the same?**
+**Is the restored or migrated data really the same as the original?**
 
-FinRecover is an experimental command-line tool. It compares two databases row by row after a
-migration or upgrade, and checks that a PostgreSQL backup restores with the data it should have.
+FinRecover is a command-line tool that answers this. It backs up PostgreSQL, proves that the backup
+restores, brings it back when you need it, and compares databases after a move or an upgrade.
+
+| Question | Command |
+| --- | --- |
+| Will this backup restore? | `finrecover verify shop` |
+| Bring it back | `finrecover restore shop --into shop_restored` |
+| Does the new database hold the same rows? | `finrecover compare OLD_DB NEW_DB` |
 
 [한국어](README.ko.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/architecture.md)
+
+## Is my backup any good?
+
+```sh
+finrecover backup shop
+finrecover verify shop
+```
+
+```text
+shop  d9c5feb990d7  2026-12-23T12:46:11.011169+00:00
+
+Backup integrity         PASS
+Restore in container     PASS   PostgreSQL 16, 4.0s
+Compare with backup      PASS   4 tables, 1,020,105 rows
+
+VERIFIED
+```
+
+`verify` restores the backup into a throwaway PostgreSQL container with no network,
+compares every table with what was recorded at backup time, and removes the container.
+It never connects to your database and has no option to choose a restore target.
+
+## Bring it back
+
+```sh
+finrecover restore shop --into shop_restored
+```
+
+This creates a **new** database on the source's server, or on another one with `--server ENV_NAME`,
+and compares it with the backup. It stops if the name exists and has no overwrite option.
+The new name appears only once the data is complete and matches. You switch the application over
+yourself, after setting ownership and grants. The backup's SQL runs on that server, so use only
+repositories you trust and an account with `CREATEDB`, not a superuser.
 
 ## Compare two databases
 
@@ -43,27 +82,6 @@ and needs only `psql` for a PostgreSQL side.
 
 Exit 0 means same, 1 different, 2 invalid input, 3 incomplete or could not compare.
 
-## Is my backup any good?
-
-```sh
-finrecover backup shop
-finrecover verify shop
-```
-
-```text
-shop  d9c5feb990d7  2026-12-23T12:46:11.011169+00:00
-
-Backup integrity         PASS
-Restore in container     PASS   PostgreSQL 16, 4.0s
-Compare with backup      PASS   4 tables, 1,020,105 rows
-
-VERIFIED
-```
-
-`verify` restores the backup into a throwaway PostgreSQL container with no network,
-compares every table with what was recorded at backup time, and removes the container.
-It never connects to your database and has no option to choose a restore target.
-
 ## Set up
 
 You need Python 3.12+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Docker,
@@ -89,8 +107,8 @@ No database at hand? `./demo/run-recovery-drill.sh` needs only Docker. See the
 | `backup`, `snapshots`: PostgreSQL dumps in encrypted Restic snapshots | Supported |
 | `compare`: PostgreSQL, MySQL and MariaDB, in any combination | Supported |
 | `verify`: restore into a disposable container and compare | Supported |
+| `restore`: into a new database on a server, never over an existing one | Supported |
 | `status`, `history`: job records in local SQLite | Supported |
-| Restore into an existing server | Not available ([#7](https://github.com/wjyi0615/finrecover/issues/7)) |
 
 This is experimental software. Do not make it your only backup of production data.
 `verify` does not cover extensions outside the official image, roles and grants, or
@@ -110,7 +128,7 @@ flowchart LR
 
 - [Small synchronous CLI first](docs/decisions/0001-minimal-cli.md): a server and queue are not needed to establish correctness.
 - [Stage the dump before upload](docs/decisions/0003-backup-boundary.md): costs disk space and a hash pass, but proves `pg_dump` succeeded before uploading.
-- [No database writes without independent authorization](docs/decisions/0004-restore-authorization.md): a snapshot identifies bytes, not who produced them.
+- [Restore only into a new database](docs/decisions/0011-restore-into-new-database.md): the server itself refuses a name that is taken.
 - [One conditional update per job record](docs/decisions/0005-local-job-history.md): two finishers cannot both claim a job.
 - [A fresh cluster per trial](docs/decisions/0007-closed-allocation.md): never adopt an existing or ambiguous server as a restore target.
 - [Verify in a disposable container](docs/decisions/0010-disposable-verify.md): the tool creates its own target, so it cannot write to yours.

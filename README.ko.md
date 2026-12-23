@@ -1,11 +1,49 @@
 # FinRecover
 
-**데이터가 정말 같은가?**
+**복구하거나 옮긴 데이터가 원본과 정말 같을까?**
 
-FinRecover는 실험 단계의 명령줄 도구입니다. 이전이나 업그레이드 후 두 데이터베이스를 행 단위로
-비교하고, PostgreSQL 백업이 원래 데이터 그대로 복구되는지 확인합니다.
+FinRecover는 이 질문에 답하는 명령줄 도구입니다. PostgreSQL을 백업하고, 그 백업이 진짜 복구되는지
+확인하고, 필요할 때 되살리고, 이전이나 업그레이드 후 두 데이터베이스를 비교합니다.
+
+| 질문 | 명령 |
+| --- | --- |
+| 이 백업, 진짜 복구될까? | `finrecover verify shop` |
+| 되살리기 | `finrecover restore shop --into shop_restored` |
+| 새 DB에 같은 데이터가 있을까? | `finrecover compare OLD_DB NEW_DB` |
 
 [English](README.md) · [로드맵](ROADMAP.md) · [설계](docs/architecture.md)
+
+## 이 백업, 진짜 복구될까?
+
+```sh
+finrecover backup shop
+finrecover verify shop
+```
+
+```text
+shop  d9c5feb990d7  2026-12-23T12:46:11.011169+00:00
+
+Backup integrity         PASS
+Restore in container     PASS   PostgreSQL 16, 4.0s
+Compare with backup      PASS   4 tables, 1,020,105 rows
+
+VERIFIED
+```
+
+`verify`는 백업을 네트워크가 없는 일회용 PostgreSQL 컨테이너에 복구하고, 모든 테이블을
+백업 시점의 기록과 비교한 뒤 컨테이너를 지웁니다. 원본 DB에는 접속하지 않으며, 복구
+대상을 지정하는 옵션도 없습니다.
+
+## 되살리기
+
+```sh
+finrecover restore shop --into shop_restored
+```
+
+원본 서버나 `--server 환경변수이름`으로 고른 서버에 **새** 데이터베이스를 만들고 백업과 비교합니다.
+같은 이름이 이미 있으면 멈추며, 덮어쓰기 옵션은 없습니다. 데이터가 완전하고 백업과 일치할 때만 그
+이름이 생깁니다. 소유자와 권한을 설정하고 앱을 전환하는 일은 직접 하세요. 백업 안의 SQL이 그 서버에서
+실행되므로 믿을 수 있는 저장소만 쓰고, 슈퍼유저 대신 `CREATEDB` 권한만 있는 계정을 쓰세요.
 
 ## 두 데이터베이스 비교
 
@@ -42,27 +80,6 @@ DIFFERENT (2 of 2 tables)
 
 종료 코드: 같음 0, 다름 1, 입력 오류 2, 일부 비교 못 함 또는 비교 불가 3.
 
-## 이 백업, 진짜 복구될까?
-
-```sh
-finrecover backup shop
-finrecover verify shop
-```
-
-```text
-shop  d9c5feb990d7  2026-12-23T12:46:11.011169+00:00
-
-Backup integrity         PASS
-Restore in container     PASS   PostgreSQL 16, 4.0s
-Compare with backup      PASS   4 tables, 1,020,105 rows
-
-VERIFIED
-```
-
-`verify`는 백업을 네트워크가 없는 일회용 PostgreSQL 컨테이너에 복구하고, 모든 테이블을
-백업 시점의 기록과 비교한 뒤 컨테이너를 지웁니다. 원본 DB에는 접속하지 않으며, 복구
-대상을 지정하는 옵션도 없습니다.
-
 ## 준비
 
 Python 3.12+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Docker,
@@ -88,8 +105,8 @@ DB가 없다면 Docker만으로 `./demo/run-recovery-drill.sh`를 실행해 볼 
 | `backup`, `snapshots`: PostgreSQL 덤프를 암호화된 Restic 스냅샷으로 저장 | 지원 |
 | `compare`: PostgreSQL, MySQL, MariaDB를 어떤 조합으로든 비교 | 지원 |
 | `verify`: 일회용 컨테이너에 복구해 비교 | 지원 |
+| `restore`: 서버의 새 DB로 복구, 기존 DB는 덮어쓰지 않음 | 지원 |
 | `status`, `history`: 작업 이력을 로컬 SQLite에 기록 | 지원 |
-| 기존 서버로 복구 | 미지원 ([#7](https://github.com/wjyi0615/finrecover/issues/7)) |
 
 실험 단계입니다. 운영 데이터의 유일한 백업으로 쓰지 마세요. 공식 이미지에 없는 확장,
 역할과 권한, 대형 객체의 내용은 `verify`가 확인하지 못합니다.
@@ -99,7 +116,7 @@ DB가 없다면 Docker만으로 `./demo/run-recovery-drill.sh`를 실행해 볼 
 
 - [작고 동기적인 CLI부터](docs/decisions/0001-minimal-cli.md): 정확성을 확인하는 데 서버나 큐는 필요 없습니다.
 - [업로드 전에 덤프를 먼저 저장](docs/decisions/0003-backup-boundary.md): 디스크와 해시 계산 비용이 들지만, `pg_dump` 성공을 확인한 뒤에 업로드합니다.
-- [독립적인 승인 없이는 DB 쓰기 금지](docs/decisions/0004-restore-authorization.md): 스냅샷은 바이트를 식별할 뿐 누가 만들었는지는 증명하지 않습니다.
+- [새 DB로만 복구](docs/decisions/0011-restore-into-new-database.md): 이미 있는 이름은 서버가 직접 거부합니다.
 - [작업 기록은 조건부 UPDATE 한 번으로 종료](docs/decisions/0005-local-job-history.md): 두 프로세스가 같은 작업을 동시에 완료 처리할 수 없습니다.
 - [시험마다 새 클러스터](docs/decisions/0007-closed-allocation.md): 기존 서버나 출처가 불분명한 서버를 복구 대상으로 쓰지 않습니다.
 - [일회용 컨테이너에서 검증](docs/decisions/0010-disposable-verify.md): 복구 대상을 도구가 직접 만들기 때문에 사용자의 DB에 쓸 수 없습니다.

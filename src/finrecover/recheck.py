@@ -97,7 +97,7 @@ def verify_backup(
     with (
         open_history(state) as jobs,
         # Separate from the backup lock: a long check must not block scheduled backups.
-        service_lock(state, service.name, "verify") as (directory, lock_fd),
+        service_lock(state, service.name, "recovery") as (directory, lock_fd),
     ):
         jobs.migrate_recovery()
         jobs.abandon_recovery(service.name)

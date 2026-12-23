@@ -52,7 +52,7 @@ class Service(Settings):
     name: SERVICE_NAME
     type: Literal["postgresql"]
     connection_env: ENV_NAME
-    # Only for enrolled recovery trials. verify always creates its own target.
+    # Optional server for restore. verify always creates its own target.
     recovery: Recovery | None = None
 
 
