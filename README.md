@@ -11,7 +11,7 @@ restores, brings it back when you need it, and compares databases after a move o
 | Bring it back | `finrecover restore shop --into shop_restored` |
 | Does the new database hold the same rows? | `finrecover compare OLD_DB NEW_DB` |
 
-[한국어](README.ko.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/architecture.md)
+[한국어](https://github.com/wjyi0615/finrecover/blob/main/README.ko.md) · [Roadmap](https://github.com/wjyi0615/finrecover/blob/main/ROADMAP.md) · [Architecture](https://github.com/wjyi0615/finrecover/blob/main/docs/architecture.md)
 
 ## Is my backup any good?
 
@@ -54,7 +54,7 @@ MySQL and MariaDB work in any combination.
 ```sh
 export OLD_DB='mysql://USER:PASSWORD@HOST:3306/shop'
 export NEW_DB='postgresql://USER:PASSWORD@HOST:5432/shop'
-uv run finrecover compare OLD_DB NEW_DB --timezone Asia/Seoul
+finrecover compare OLD_DB NEW_DB --timezone Asia/Seoul
 ```
 
 ```text
@@ -85,20 +85,19 @@ Exit 0 means same, 1 different, 2 invalid input, 3 incomplete or could not compa
 ## Set up
 
 You need Python 3.12+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Docker,
-[Restic](https://restic.net) and the PostgreSQL client tools. FinRecover is not on PyPI yet,
-so run it from a checkout:
+[Restic](https://restic.net) and the PostgreSQL client tools. `compare` needs only `psql`, and only for a PostgreSQL side.
 
 ```sh
-uv sync --locked
-uv run finrecover init      # writes finrecover.yaml, which names environment variables
+uv tool install finrecover  # or: pip install finrecover
+finrecover init             # writes finrecover.yaml; change the service name to shop
 export DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require'
 export RESTIC_REPOSITORY=/path/to/repository RESTIC_PASSWORD=...
 restic init                 # once, for a new repository
-uv run finrecover doctor
+finrecover doctor
 ```
 
-No database at hand? `./demo/run-recovery-drill.sh` needs only Docker. See the
-[synthetic drill](demo/README.md).
+No database at hand? In a checkout, `./demo/run-recovery-drill.sh` needs only Docker. See the
+[synthetic drill](https://github.com/wjyi0615/finrecover/blob/main/demo/README.md).
 
 ## What works today
 
@@ -112,7 +111,7 @@ No database at hand? `./demo/run-recovery-drill.sh` needs only Docker. See the
 
 This is experimental software. Do not make it your only backup of production data.
 `verify` does not cover extensions outside the official image, roles and grants, or
-large object contents. See [the full limits](docs/backup.md#verify-a-backup).
+large object contents. See [the full limits](https://github.com/wjyi0615/finrecover/blob/main/docs/backup.md#verify-a-backup).
 
 ## How it works
 
@@ -126,21 +125,21 @@ flowchart LR
 
 ## Design decisions
 
-- [Small synchronous CLI first](docs/decisions/0001-minimal-cli.md): a server and queue are not needed to establish correctness.
-- [Stage the dump before upload](docs/decisions/0003-backup-boundary.md): costs disk space and a hash pass, but proves `pg_dump` succeeded before uploading.
-- [Restore only into a new database](docs/decisions/0011-restore-into-new-database.md): the server itself refuses a name that is taken.
-- [One conditional update per job record](docs/decisions/0005-local-job-history.md): two finishers cannot both claim a job.
-- [A fresh cluster per trial](docs/decisions/0007-closed-allocation.md): never adopt an existing or ambiguous server as a restore target.
-- [Verify in a disposable container](docs/decisions/0010-disposable-verify.md): the tool creates its own target, so it cannot write to yours.
+- [Small synchronous CLI first](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/0001-minimal-cli.md): a server and queue are not needed to establish correctness.
+- [Stage the dump before upload](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/0003-backup-boundary.md): costs disk space and a hash pass, but proves `pg_dump` succeeded before uploading.
+- [Restore only into a new database](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/0011-restore-into-new-database.md): the server itself refuses a name that is taken.
+- [One conditional update per job record](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/0005-local-job-history.md): two finishers cannot both claim a job.
+- [A fresh cluster per trial](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/0007-closed-allocation.md): never adopt an existing or ambiguous server as a restore target.
+- [Verify in a disposable container](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/0010-disposable-verify.md): the tool creates its own target, so it cannot write to yours.
 
-All decisions are in [docs/decisions](docs/decisions/).
+All decisions are in [docs/decisions](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/).
 
 ## Contributing and security
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md),
-[SECURITY.md](SECURITY.md) and [the conduct policy](CODE_OF_CONDUCT.md).
+Read [CONTRIBUTING.md](https://github.com/wjyi0615/finrecover/blob/main/CONTRIBUTING.md), [AGENTS.md](https://github.com/wjyi0615/finrecover/blob/main/AGENTS.md),
+[SECURITY.md](https://github.com/wjyi0615/finrecover/blob/main/SECURITY.md) and [the conduct policy](https://github.com/wjyi0615/finrecover/blob/main/CODE_OF_CONDUCT.md).
 Keep production configuration, credentials, dumps and operation logs out of Git.
-Security boundaries and known risks are in [docs/security.md](docs/security.md).
+Security boundaries and known risks are in [docs/security.md](https://github.com/wjyi0615/finrecover/blob/main/docs/security.md).
 
-Licensed under [Apache-2.0](LICENSE). Dependency and external-tool licenses are
-listed in [docs/dependencies.md](docs/dependencies.md).
+Licensed under [Apache-2.0](https://github.com/wjyi0615/finrecover/blob/main/LICENSE). Dependency and external-tool licenses are
+listed in [docs/dependencies.md](https://github.com/wjyi0615/finrecover/blob/main/docs/dependencies.md).

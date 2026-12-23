@@ -21,6 +21,11 @@ classifiers = [
   "Topic :: System :: Archiving :: Backup",
 ]
 
+[project.urls]
+Repository = "https://github.com/wjyi0615/finrecover"
+Changelog = "https://github.com/wjyi0615/finrecover/blob/main/CHANGELOG.md"
+Issues = "https://github.com/wjyi0615/finrecover/issues"
+
 [project.scripts]
 finrecover = "finrecover.cli:run"
 
