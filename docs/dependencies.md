@@ -68,4 +68,4 @@ Hatchling is an isolated build dependency (MIT). Revisit its resolved version at
 
 Preserve applicable notices when redistributing dependencies. Review the complete
 lockfile and built artifacts before release; this inventory is not a claim that all
-future dependencies are covered. No release or PyPI publication is authorized.
+future dependencies are covered.

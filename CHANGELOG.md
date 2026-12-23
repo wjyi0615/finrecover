@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (not yet published)
+## 0.1.0
 
 - Phase 0 development scaffold: CLI help/version, packaging, checks and CI.
 - English/Korean documentation, architecture, roadmap and security/contribution policies.

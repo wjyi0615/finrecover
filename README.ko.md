@@ -53,7 +53,7 @@ finrecover restore shop --into shop_restored
 ```sh
 export OLD_DB='mysql://USER:PASSWORD@HOST:3306/shop'
 export NEW_DB='postgresql://USER:PASSWORD@HOST:5432/shop'
-uv run finrecover compare OLD_DB NEW_DB --timezone Asia/Seoul
+finrecover compare OLD_DB NEW_DB --timezone Asia/Seoul
 ```
 
 ```text
@@ -83,19 +83,19 @@ DIFFERENT (2 of 2 tables)
 ## 준비
 
 Python 3.12+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Docker,
-[Restic](https://restic.net), PostgreSQL 클라이언트 도구가 필요합니다. 아직 PyPI에 없어
-저장소를 받은 디렉터리에서 실행합니다.
+[Restic](https://restic.net), PostgreSQL 클라이언트 도구가 필요합니다.
+`compare`는 PostgreSQL을 비교할 때만 `psql`이 필요합니다.
 
 ```sh
-uv sync --locked
-uv run finrecover init      # 환경변수 이름만 적힌 finrecover.yaml 생성
+uv tool install finrecover  # 또는: pip install finrecover
+finrecover init             # finrecover.yaml 생성. 서비스 이름을 shop으로 바꾸세요
 export DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require'
 export RESTIC_REPOSITORY=/path/to/repository RESTIC_PASSWORD=...
 restic init                 # 새 저장소라면 한 번만
-uv run finrecover doctor
+finrecover doctor
 ```
 
-DB가 없다면 Docker만으로 `./demo/run-recovery-drill.sh`를 실행해 볼 수 있습니다.
+DB가 없다면 저장소를 받은 뒤 Docker만으로 `./demo/run-recovery-drill.sh`를 실행해 볼 수 있습니다.
 [합성 데이터 데모](demo/README.md)를 참고하세요.
 
 ## 현재 지원 범위
