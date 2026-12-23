@@ -1,7 +1,7 @@
 """Fingerprints from real dumps, compared with a real restore into another database."""
 
-import copy
 import json
+import shutil
 import subprocess
 from uuid import uuid4
 
@@ -178,11 +178,12 @@ def test_unavailable_or_disabled_fingerprint_keeps_the_backup(database):
     root = setup_[0]
     source = create()
     sql(source, root, "CREATE TABLE t(id int); INSERT INTO t VALUES (1)")
+    # Links also work where the temporary directory forbids executing files.
     tools = root / "bin"
     tools.mkdir()
-    (tools / "psql").write_text("#!/bin/sh\nexit 1\n")
-    (tools / "psql").chmod(0o700)
-    broken = {**copy.copy(source), "PATH": f"{tools}:{source['PATH']}"}
+    for tool in ("pg_dump", "restic"):
+        (tools / tool).symlink_to(shutil.which(tool, path=source["PATH"]))
+    broken = {**source, "PATH": str(tools)}
     result = safe_result(execute(command(setup_), broken, root), source)["result"]
     assert result["fingerprint"] == "unavailable" and "without a fingerprint" in result["message"]
     assert result["format_version"] == 1
