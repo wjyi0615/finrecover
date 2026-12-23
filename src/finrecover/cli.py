@@ -15,7 +15,7 @@ from finrecover.doctor import inspect_environment
 app = typer.Typer(
     add_completion=False,
     pretty_exceptions_enable=False,
-    help="FinRecover — check that restored or migrated data is the same as the original.",
+    help="FinRecover — is restored or migrated data the same as the original? Experimental.",
 )
 
 
