@@ -5,7 +5,6 @@
 !README.md
 !LICENSE
 !src/**/*.py
-!src/finrecover/profile.sql
-!src/finrecover/history_v2.sql
+!src/finrecover/*.sql
 !tests/**/*.py
 !demo/drill.py
