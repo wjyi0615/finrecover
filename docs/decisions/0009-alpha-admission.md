@@ -1,5 +1,7 @@
 # ADR 0009 — Phase 5.1 recovery admission review
 
+Superseded for `verify` by [ADR 0010](0010-disposable-verify.md). In force for existing servers.
+
 ## Decision
 
 Revised in [#49](https://github.com/wjyi0615/finrecover/issues/49). The earlier

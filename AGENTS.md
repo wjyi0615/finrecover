@@ -1,10 +1,9 @@
 # FinRecover engineering rules
 
 FinRecover is an experimental, self-hosted, agentless-first operations CLI.
-Recovery readiness is the product direction. Phase 0 established the scaffold.
-Phase 5 Recovery Core targets the v0.1.0 Backup Core Alpha milestone.
-Follow docs/requirements-v0.1.md and ADR 0004. Keep recovery gated by Issue #7.
-Stop after the requested subphase. Planning never authorizes implementation.
+Recovery readiness is the product direction. The target is the 0.1.0 Alpha in ROADMAP.md.
+`verify` restores only into a container it creates (ADR 0010). Restoring into any
+existing server stays closed (ADR 0004, Issue #7).
 
 ## Engineering and language policy
 
@@ -23,12 +22,11 @@ Stop after the requested subphase. Planning never authorizes implementation.
 ## Work sequence
 
 - Read existing code and documents before changing them. Preserve user changes.
-- Use one Issue with explicit acceptance criteria per independently testable change.
-- After initial repository setup, fetch current main and create a feature branch:
-  `feat/project-bootstrap`, `feat/config-validation`, `fix/restore-target-validation`.
+- Work on a branch from current main. Open an Issue when a change needs discussion
+  first. Small and obvious changes do not need one.
 - Use Conventional Commits. Additional fixes belong on the same PR branch.
-- Before each push: inspect the exact diff and tracked files, run Ruff, tests,
-  Gitleaks, and dependency audit. Stop for exposed secrets. Deleting an exposed
+- Before each push: inspect the diff, run Ruff and tests. CI runs Gitleaks and the
+  dependency audit. Stop for exposed secrets. Deleting an exposed
   secret is insufficient: notify the maintainer, revoke/rotate it, and plan history
   cleanup with explicit authorization.
 - Initial public repository creation and first push require user approval.
@@ -36,8 +34,7 @@ Stop after the requested subphase. Planning never authorizes implementation.
 - Never merge without user approval. Never force-push, rewrite history, delete a
   repository, release, or publish a package without separate approval.
 - Do not develop or push features directly on main after initial setup.
-- PRs must state Summary, Motivation, Changes, Related Issue, Acceptance Criteria,
-  Testing, Security Considerations, Breaking Changes, and Known Limitations.
+- PRs say what changed and why, how it was tested, and any known limitation.
 
 ## Simplicity and maintainability
 
@@ -82,7 +79,9 @@ Stop after the requested subphase. Planning never authorizes implementation.
 - Record tested platforms and limitations. Distinguish backup start, consistency
   point and finish, DB restore duration and service RTO, targets and measurements.
 
-## Required checks
+## Checks
+
+Run the first four before a push. CI covers the rest.
 
 `uv sync --locked --group dev`
 
