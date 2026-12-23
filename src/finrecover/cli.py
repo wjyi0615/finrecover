@@ -122,7 +122,7 @@ def doctor(
         bool, typer.Option("--json", help="Emit structured readiness checks.")
     ] = False,
 ) -> None:
-    """Check Python/platform and backup tools; Docker/Compose are optional demo tools."""
+    """Check Python/platform and backup tools; Docker is needed only by verify."""
     checks = inspect_environment()
     ready = all(check["status"] == "ok" for check in checks if check["required"])
     if as_json:
@@ -153,6 +153,8 @@ def execute_backup_command(
     check_profile: bool = False,
     capture_evidence: bool = False,
     sign_receipt: bool = False,
+    fingerprint: bool = True,
+    snapshot: str | None = None,
 ) -> None:
     import math
     import signal
@@ -160,6 +162,7 @@ def execute_backup_command(
     from finrecover.backup import backup_service, list_snapshots
     from finrecover.history import HistoryError
     from finrecover.process import OperationError
+    from finrecover.recheck import VERIFIED, verify_backup
 
     def interrupt(signum, frame):
         raise KeyboardInterrupt
@@ -184,17 +187,26 @@ def execute_backup_command(
                 check_profile=check_profile,
                 capture_evidence=capture_evidence,
                 sign_receipt=sign_receipt,
+                fingerprint=fingerprint,
             )
+        elif command == "verify":
+            result = verify_backup(settings, service, state, timeout, snapshot)
         else:
             result = list_snapshots(settings, service, state, timeout)
         ok = not sign_receipt or result["evidence"] == "signed"
+        if command == "verify":
+            ok = result["outcome"] == VERIFIED
         if as_json:
             typer.echo(json.dumps({"command": command, "ok": ok, "result": result}))
+        elif command == "verify":
+            show_verification(result)
         else:
             # Only curated output, never repository paths/credentials/raw tool messages.
             typer.echo(json.dumps(result, indent=2))
         if not ok:
-            raise typer.Exit(1)
+            # 3 means that the backup could not be judged, not that it is bad.
+            inconclusive = command == "verify" and result["outcome"] != "FAILED"
+            raise typer.Exit(3 if inconclusive else 1)
     except ConfigError as exc:
         report(command, False, exc.messages, as_json)
         raise typer.Exit(2) from None
@@ -210,10 +222,59 @@ def execute_backup_command(
         )
         raise typer.Exit(1) from None
     except KeyboardInterrupt:
-        report(command, False, ["Operation interrupted; backup success is unconfirmed."], as_json)
+        report(command, False, [f"Operation interrupted; {command} is unconfirmed."], as_json)
         raise typer.Exit(1) from None
     finally:
         signal.signal(signal.SIGTERM, previous)
+
+
+def show_verification(result: dict) -> None:
+    def step(name: str, status: str, detail: str = "") -> None:
+        typer.echo(f"{name:<24} {status:<6} {detail}".rstrip())
+
+    outcome = result["outcome"]
+    typer.echo(f"{result['service']}  {result['snapshot_id'][:12]}  {result['snapshot_time']}\n")
+    step("Backup integrity", "PASS")
+    if "restore_seconds" in result:
+        major, seconds = result["postgres_major"], result["restore_seconds"]
+        step("Restore in container", "PASS", f"PostgreSQL {major}, {seconds:.1f}s")
+        if outcome == "VERIFIED":
+            detail = f"{result['tables']} tables, {result['rows']:,} rows"
+            step("Compare with backup", "PASS", detail)
+        else:
+            step("Compare with backup", "FAIL" if outcome == "FAILED" else "SKIP")
+    else:
+        step("Restore in container", "FAIL" if outcome == "FAILED" else "SKIP")
+    for difference in result["differences"]:
+        typer.echo(f"  - {difference}")
+    typer.echo(f"\n{outcome}")
+    if "message" in result:
+        typer.echo(result["message"])
+
+
+@app.command()
+def verify(
+    service: str,
+    snapshot: Annotated[
+        str | None, typer.Option(help="Snapshot ID or unique prefix. Default: the newest.")
+    ] = None,
+    config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
+    state_dir: Annotated[
+        Path | None, typer.Option(help="Private controller state directory.")
+    ] = None,
+    timeout: Annotated[
+        float, typer.Option(min=0.1, max=86400, help="Seconds per external process.")
+    ] = 3600,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Restore a backup into a disposable local container and compare it with the original.
+
+    Never connects to the source database or any existing server. Requires Docker.
+    May download the official postgres image.
+    """
+    execute_backup_command(
+        "verify", service, config, state_dir, timeout, as_json, snapshot=snapshot
+    )
 
 
 @app.command()
@@ -240,6 +301,13 @@ def backup(
             help="Check PG15 integer tables. Blocks writes. No restore approval.",
         ),
     ] = False,
+    fingerprint: Annotated[
+        bool,
+        typer.Option(
+            "--fingerprint/--no-fingerprint",
+            help="Record row counts and hashes for later comparison. Reads each table once more.",
+        ),
+    ] = True,
     config: Annotated[Path, typer.Option("--config", "-c")] = Path("finrecover.yaml"),
     state_dir: Annotated[
         Path | None, typer.Option(help="Private controller state directory.")
@@ -260,6 +328,7 @@ def backup(
         check_profile,
         capture_evidence,
         sign_receipt,
+        fingerprint,
     )
 
 

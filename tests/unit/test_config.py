@@ -29,16 +29,14 @@ def test_template_and_environment():
     config = parse_config(TEMPLATE)
     assert config.services[0].name == "example-postgres"
     assert config.storage.type == "restic"
-    environ = dict.fromkeys(
-        ["DATABASE_URL", "RECOVERY_DATABASE_URL", "RESTIC_REPOSITORY", "RESTIC_PASSWORD"], CANARY
-    )
+    environ = dict.fromkeys(["DATABASE_URL", "RESTIC_REPOSITORY", "RESTIC_PASSWORD"], CANARY)
     validate_environment(config, environ)
     assert CANARY not in config.model_dump_json()
 
 
 @pytest.mark.parametrize("value", [None, "", "  \t\n"])
 def test_missing_or_blank_environment(value):
-    env = dict.fromkeys(["DATABASE_URL", "RECOVERY_DATABASE_URL", "RESTIC_REPOSITORY"], CANARY)
+    env = dict.fromkeys(["DATABASE_URL", "RESTIC_REPOSITORY"], CANARY)
     if value is not None:
         env["RESTIC_PASSWORD"] = value
     with pytest.raises(ConfigError) as error:
@@ -66,7 +64,7 @@ def test_unknown_fields_and_plaintext_credentials_never_echo(data, section):
     target = {
         "root": data,
         "service": data["services"][0],
-        "recovery": data["services"][0]["recovery"],
+        "recovery": data["services"][0].setdefault("recovery", {"target_env": "TARGET"}),
         "storage": data["storage"],
     }[section]
     target[CANARY] = {"password": CANARY}
@@ -82,7 +80,6 @@ def test_unknown_fields_and_plaintext_credentials_never_echo(data, section):
         ("service", "name"),
         ("service", "type"),
         ("service", "connection_env"),
-        ("service", "recovery"),
         ("recovery", "target_env"),
         ("storage", "type"),
         ("storage", "repository_env"),
@@ -92,7 +89,7 @@ def test_unknown_fields_and_plaintext_credentials_never_echo(data, section):
 def test_required_nested_fields(data, section, field):
     target = {
         "service": data["services"][0],
-        "recovery": data["services"][0]["recovery"],
+        "recovery": data["services"][0].setdefault("recovery", {"target_env": "TARGET"}),
         "storage": data["storage"],
     }[section]
     del target[field]
@@ -269,3 +266,10 @@ def test_non_constructor_program_errors_propagate(monkeypatch, error_type):
     monkeypatch.setattr(yaml, "parse", fail)
     with pytest.raises(error_type, match="program defect"):
         parse_config(TEMPLATE)
+
+
+def test_recovery_reference_is_optional_but_checked(data):
+    environ = dict.fromkeys(["DATABASE_URL", "RESTIC_REPOSITORY", "RESTIC_PASSWORD"], CANARY)
+    data["services"][0]["recovery"] = {"target_env": "TARGET"}
+    with pytest.raises(ConfigError, match="recovery.target_env"):
+        validate_environment(parse_config(yaml.safe_dump(data)), environ)

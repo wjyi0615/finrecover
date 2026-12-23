@@ -7,7 +7,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import pytest
@@ -22,6 +22,12 @@ from finrecover.backup import (
 from finrecover.config import TEMPLATE, ConfigError, parse_config
 from finrecover.history import History, HistoryError, open_history
 from finrecover.process import OperationError, run_tool
+
+
+@pytest.fixture(autouse=True)
+def no_real_database(monkeypatch):
+    """These tests replace every external tool, including the fingerprint session."""
+    monkeypatch.setattr("finrecover.backup.capture", lambda *args: nullcontext())
 
 
 @pytest.fixture

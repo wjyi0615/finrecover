@@ -12,57 +12,57 @@ Restic은 스냅샷 파일이 손상되지 않았음을 확인할 수 있지만,
 
 [English](README.md) · [로드맵](ROADMAP.md) · [설계](docs/architecture.md)
 
-## 한 대에서 복구 훈련 실행하기
-
-Docker를 시작한 뒤 저장소 루트에서 실행하세요. 별도 DB나 인증 정보는 필요 없습니다.
+## 이 백업, 진짜 복구될까?
 
 ```sh
-./demo/run-recovery-drill.sh
-cat recovery-report.json
+finrecover backup shop
+finrecover verify shop
 ```
 
 ```text
-PostgreSQL backup         PASS
-Encrypted snapshot        PASS
-Isolated restore          PASS
-Schema verification       PASS
-Data hash verification    PASS
-Source preservation       PASS
-Restored stock: 13 units   |   Source after later receipt: 20 units
+shop  d9c5feb990d7  2026-12-23T12:46:11.011169+00:00
+
+Backup integrity         PASS
+Restore in container     PASS   PostgreSQL 16, 4.0s
+Compare with backup      PASS   4 tables, 1,020,105 rows
+
+VERIFIED
 ```
 
-[합성 데이터 전용 데모](demo/README.md)는 재고 **13개**인 장부를 백업한 뒤 원본에만
-7개를 더 입고하고 스냅샷을 복구합니다. 복구 결과는 원본의 현재값 20개가 아니라 13개여야
-하므로, 실수로 운영 DB를 복사하면 검증에 실패합니다. 잔액이 같아도 행이 바뀌면 실패합니다.
-외부 백업이나 복구 대상은 지정할 수 없습니다. CI가 모든 PR과 main 푸시마다 Linux
-x86-64와 ARM64에서 이 명령을 실행합니다([실행 예시](https://github.com/wjyi0615/finrecover/actions/runs/48065410094)).
-Docker 없이 Mac에서 실행하는 방법도 안내 문서에 있습니다.
+`verify`는 백업을 네트워크가 없는 일회용 PostgreSQL 컨테이너에 복구하고, 모든 테이블을
+백업 시점의 기록과 비교한 뒤 컨테이너를 지웁니다. 원본 DB에는 접속하지 않으며, 복구
+대상을 지정하는 옵션도 없습니다.
+
+## 준비
+
+Python 3.12+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Docker,
+[Restic](https://restic.net), PostgreSQL 클라이언트 도구가 필요합니다. 아직 PyPI에 없어
+저장소를 받은 디렉터리에서 실행합니다.
+
+```sh
+uv sync --locked
+uv run finrecover init      # 환경변수 이름만 적힌 finrecover.yaml 생성
+export DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require'
+export RESTIC_REPOSITORY=/path/to/repository RESTIC_PASSWORD=...
+restic init                 # 새 저장소라면 한 번만
+uv run finrecover doctor
+```
+
+DB가 없다면 Docker만으로 `./demo/run-recovery-drill.sh`를 실행해 볼 수 있습니다.
+[합성 데이터 데모](demo/README.md)를 참고하세요.
 
 ## 현재 지원 범위
 
 | 기능 | 상태 |
 | --- | --- |
-| `init`, `validate`, `doctor`: 엄격한 YAML, 인증 정보는 환경변수 이름으로만 참조 | 지원 |
-| `backup`, `snapshots`: PostgreSQL Custom Format 덤프를 암호화된 Restic 스냅샷으로 저장 | 지원 |
-| `status`, `history`: 서비스별 작업 이력을 로컬 SQLite에 기록 | 지원 |
-| 중단된 백업 처리: 다음 실행이 잠금을 잡고 미완료 작업을 확인 | 지원 |
-| 격리된 빈 DB로 복구 후 스키마·행 검증 | 합성 데이터 데모와 CI에서만 |
-| 사용자 백업에 대한 `restore`, `verify` 명령 | 배포 환경 검증 전까지 **비활성** ([#7](https://github.com/wjyi0615/finrecover/issues/7)) |
+| `backup`, `snapshots`: PostgreSQL 덤프를 암호화된 Restic 스냅샷으로 저장 | 지원 |
+| `verify`: 일회용 컨테이너에 복구해 비교 | 지원 |
+| `status`, `history`: 작업 이력을 로컬 SQLite에 기록 | 지원 |
+| 기존 서버로 복구 | 미지원 ([#7](https://github.com/wjyi0615/finrecover/issues/7)) |
 
-운영 데이터 보호 용도로 사용하지 마세요. PyPI에도 배포하지 않았습니다.
-
-## 복구 훈련 흐름
-
-```mermaid
-flowchart LR
-  S[(원본 PostgreSQL)] -->|pg_dump custom| A[비공개 아카이브 + 서명된 영수증]
-  A -->|restic backup| R[(암호화된 Restic 저장소)]
-  R -->|가져와 서명 확인| L[제한된 로더<br/>단일 트랜잭션]
-  L --> T[(새 클러스터<br/>비공개 소켓, TCP 없음)]
-  T --> V[별도 읽기 전용 검증기<br/>카탈로그 + 행 SHA-256]
-  V --> J[recovery-report.json<br/>+ 연결된 SQLite 작업 기록]
-  S -.->|복구 후에도 그대로인가| V
-```
+실험 단계입니다. 운영 데이터의 유일한 백업으로 쓰지 마세요. 공식 이미지에 없는 확장,
+역할과 권한, 대형 객체의 내용은 `verify`가 확인하지 못합니다.
+[전체 제한사항](docs/backup.md#verify-a-backup)을 확인하세요.
 
 ## 설계 결정
 
@@ -71,39 +71,9 @@ flowchart LR
 - [독립적인 승인 없이는 DB 쓰기 금지](docs/decisions/0004-restore-authorization.md): 스냅샷은 바이트를 식별할 뿐 누가 만들었는지는 증명하지 않습니다.
 - [작업 기록은 조건부 UPDATE 한 번으로 종료](docs/decisions/0005-local-job-history.md): 두 프로세스가 같은 작업을 동시에 완료 처리할 수 없습니다.
 - [시험마다 새 클러스터](docs/decisions/0007-closed-allocation.md): 기존 서버나 출처가 불분명한 서버를 복구 대상으로 쓰지 않습니다.
+- [일회용 컨테이너에서 검증](docs/decisions/0010-disposable-verify.md): 복구 대상을 도구가 직접 만들기 때문에 사용자의 DB에 쓸 수 없습니다.
 
 전체 결정은 [docs/decisions](docs/decisions/)에 있습니다.
-
-## 제품 현황 상세
-
-복구 준비도를 중심에 둔 경량 셀프호스팅 인프라 운영 플랫폼입니다.
-애플리케이션 소스 수정 없이 PostgreSQL 도구와 Restic을 연결하고,
-백업을 실제로 복구할 수 있는지 확인하는 운영 흐름을 목표로 합니다.
-
-**현재는 실험 단계입니다.** 설정 검증과 PostgreSQL Custom Format 백업,
-Restic 암호화 저장·서비스별 스냅샷 조회를 제공합니다. 백업 작업 이력은 로컬 SQLite에
-기록합니다. 복구·검증 명령은 아직 비활성 상태입니다.
-
-[Phase 5.2–5.4 실험](https://github.com/wjyi0615/finrecover/pull/62)에서는
-일회용 Linux 환경과 합성 데이터로 복구, 독립 검증, 작업 이력 연결을 확인했습니다.
-실제 배포 환경은 아직 승인되지 않았습니다. 먼저 [호스트 장애 시 종료 검증](docs/recovery.md#deployment-preflight)에서
-복구 호스트가 멈춰도 기한 안에 쓰기를 차단할 수 있는지 확인해야 합니다.
-
-- `finrecover status`로 서비스별 마지막 작업을 조회합니다.
-- `finrecover history SERVICE --limit 10 --json`으로 최근 작업을 조회합니다.
-- 백업에 별도 `--state-dir`을 사용했다면 조회에도 같은 경로를 지정하세요.
-- 조회 기본값은 20건이며 최대 100건입니다. `running`은 마지막으로 기록된 상태이며
-  실제 프로세스가 실행 중인지는 확인하지 않습니다.
-
-비정상 종료 후에는 다음 백업 요청이 서비스 잠금을 확보한 뒤 이전 작업을 확인합니다.
-업로드 여부가 불확실하면 새 백업을 시작하지 않고 종료합니다. 표시된 작업 ID로
-이력과 Restic 스냅샷을 확인한 뒤 재실행 여부를 결정하세요.
-
-[백업 설정과 제한사항](docs/backup.md)을 먼저 확인하세요.
-`finrecover backup SERVICE --json`, `finrecover snapshots SERVICE --json`으로 실행합니다.
-Restic 저장소는 운영자가 명시적으로 초기화해야 하며 자동 초기화·삭제는 하지 않습니다.
-시작 시각은 정확한 데이터 복구 시점이 아닙니다.
-운영 데이터 보호 용도로 사용하지 마세요. PyPI에도 배포하지 않았습니다.
 
 ## 개발 환경 실행
 
@@ -126,35 +96,23 @@ uv build --no-sources
 
 `init`은 기본 `finrecover.yaml`을 권한 0600으로 생성하며 기존 파일·디렉터리·
 심볼릭 링크를 덮어쓰지 않습니다. 다른 경로는 `init --config PATH`로 지정합니다.
-`validate` 실행 전 `DATABASE_URL`, `RECOVERY_DATABASE_URL`, `RESTIC_REPOSITORY`,
+`validate` 실행 전 `DATABASE_URL`, `RESTIC_REPOSITORY`,
 `RESTIC_PASSWORD`를 안전한 방식으로 환경변수에 설정하세요. YAML에는 값이 아닌
 변수 이름만 저장합니다. `.env` 자동 로딩과 `${...}` 치환은 제공하지 않습니다.
 
 검증은 오프라인으로 스키마와 환경변수의 존재·빈 값만 확인합니다. DB 접속,
 인증 성공, 복구 대상의 안전성을 증명하지 않습니다. `doctor`는 PostgreSQL 도구와
 Restic의 버전 명령만 실행합니다. 필수 도구가 없으면 종료 코드 1이며,
-Docker/Compose는 선택 항목입니다. 단위 테스트는 해당 도구 설치가 필요 없습니다.
+Docker는 선택 항목으로 표시되지만 `verify`에는 필요합니다. 단위 테스트는 해당 도구 설치가 필요 없습니다.
 
-종료 코드: 성공 0, 실행·필수 도구 실패 1, 설정·사용법 오류 또는 기존 파일 충돌 2.
+종료 코드: 성공 0, 실행·필수 도구 실패 1, 설정·사용법 오류 또는 기존 파일 충돌 2,
+`verify`가 백업을 판단할 수 없으면 3.
 구현된 명령은 `--json` 출력을 지원합니다. 입력값·환경변수 값·
 원시 외부 도구 오류·로컬 절대 경로를 출력하지 않습니다.
 서비스 이름은 영문 소문자로 시작하고 소문자·숫자·`_`·`-`로 된 1–63자이며 중복을
 허용하지 않습니다. 설정 버전은 정수 1이고 모든 필수 필드가 있어야 합니다.
 알 수 없는 필드, 중복 YAML 키, alias/merge key, 64 KiB 초과 및 과도한 중첩은 거부합니다.
 [전체 설정 규칙과 제한사항](docs/configuration.md)을 확인하세요.
-
-## v0.1.0 목표 및 한계
-
-YAML 검증, PostgreSQL 논리 백업, Restic 저장·조회, 격리된 빈 DB 복구,
-복구 후 검증, SQLite 이력, Docker Compose 통합 테스트가 목표입니다.
-운영용 복구·검증 명령은 [Issue #7](https://github.com/wjyi0615/finrecover/issues/7)의
-신뢰 및 격리 조건을 충족할 때까지 비활성 상태입니다.
-Restic 파일 무결성과 데이터베이스 복구 가능 여부는 별개로 확인합니다.
-Web UI, 상주 서버, AI, 스케줄러, 범용 플러그인 시스템은 이번 범위가 아닙니다.
-
-대상 플랫폼은 Linux AMD64/ARM64입니다. CI 정의는 두 아키텍처에서 Python
-3.12/3.13을 검사하지만, 정의만으로 실제 실행 성공을 주장하지 않습니다.
-macOS 로컬 검증과 Linux CI 결과는 구분해 PR에 기록합니다.
 
 [요구사항](docs/requirements-v0.1.md) · [설계](docs/architecture.md) ·
 [복구 안전성](docs/recovery.md) · [로드맵](ROADMAP.md) ·

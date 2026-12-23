@@ -2,7 +2,9 @@
 
 Status: Phase 2 adds `backup.py` (lock/workspace/dump/upload/list) and `process.py`
 (bounded POSIX subprocesses). See [ADR 0003](decisions/0003-backup-boundary.md).
-Phase 4.4 reconciles interrupted backups under the service lock. Recovery commands remain disabled.
+Phase 4.4 reconciles interrupted backups under the service lock. 
+`fingerprint.py` records table contents at backup time. `sandbox.py` owns the disposable
+container and `recheck.py` runs `verify` ([ADR 0010](decisions/0010-disposable-verify.md)).
 
 FinRecover orchestrates established tools. PostgreSQL owns consistent logical
 export/import, Restic owns encrypted snapshot storage, and SQLite owns local

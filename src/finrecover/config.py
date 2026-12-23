@@ -24,8 +24,6 @@ services:
   - name: example-postgres
     type: postgresql
     connection_env: DATABASE_URL
-    recovery:
-      target_env: RECOVERY_DATABASE_URL
 
 storage:
   type: restic
@@ -54,7 +52,8 @@ class Service(Settings):
     name: SERVICE_NAME
     type: Literal["postgresql"]
     connection_env: ENV_NAME
-    recovery: Recovery
+    # Only for enrolled recovery trials. verify always creates its own target.
+    recovery: Recovery | None = None
 
 
 class Storage(Settings):
@@ -210,12 +209,11 @@ def validate_environment(config: Config, environ: Mapping[str, str]) -> None:
         ("storage.password_env", config.storage.password_env),
     ]
     for index, service in enumerate(config.services):
-        references.extend(
-            [
-                (f"services.{index}.connection_env", service.connection_env),
-                (f"services.{index}.recovery.target_env", service.recovery.target_env),
-            ]
-        )
+        references.append((f"services.{index}.connection_env", service.connection_env))
+        if service.recovery is not None:
+            references.append(
+                (f"services.{index}.recovery.target_env", service.recovery.target_env)
+            )
     messages = [
         f"{field}: Referenced environment variable is missing or blank."
         for field, name in references

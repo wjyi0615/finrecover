@@ -34,4 +34,10 @@
 - The closed Linux trial now requires administrator enrollment and separate
   OS accounts for database bootstrap and archive inspection.
 
+- `finrecover verify SERVICE` restores a backup into a disposable local container and
+  compares it with the original. Requires Docker.
+- Backups record a fingerprint by default (manifest version 2). Use `--no-fingerprint`
+  to skip it. Version 1 backups remain readable and verify as `RESTORED_ONLY`.
+- `services[].recovery` is optional and no longer part of the generated configuration.
+
 No release has been published.

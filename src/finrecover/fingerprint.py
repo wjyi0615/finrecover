@@ -1,0 +1,169 @@
+"""Record what a dump should contain, for comparison after a later restore.
+
+Hash sums detect damage and omissions. They do not authenticate a backup.
+"""
+
+import json
+import re
+import signal
+import subprocess
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, suppress
+from pathlib import Path
+
+from finrecover.observations import SNAPSHOT
+from finrecover.process import OperationError
+from finrecover.profile import response_chunks
+
+METHOD = "row-hash-sum-v1"
+# The reader accepts manifests up to 1 MiB. Leave room for the other fields.
+MAX_FINGERPRINT_BYTES = 1000 * 1024
+KINDS = {"relations", "columns", "constraints", "triggers", "policies", "functions", "enums"}
+
+
+def _count(value) -> bool:
+    return type(value) is int and 0 <= value < 2**63
+
+
+def _matches(pattern: str, value) -> bool:
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def valid_fingerprint(value) -> bool:
+    """Check stored structure only. A valid record is not proof of a good backup."""
+    if not isinstance(value, dict) or value.keys() != {
+        "method",
+        "server_version_num",
+        "encoding",
+        "large_objects",
+        "extensions",
+        "tables",
+        "schema",
+    }:
+        return False
+    tables, schema = value["tables"], value["schema"]
+    return (
+        value["method"] == METHOD
+        and _count(value["server_version_num"])
+        and _matches("[A-Za-z0-9_]{1,63}", value["encoding"])
+        and _count(value["large_objects"])
+        and isinstance(value["extensions"], list)
+        and all(isinstance(name, str) for name in value["extensions"])
+        and isinstance(tables, list)
+        and all(
+            isinstance(row, list)
+            and len(row) == 4
+            and isinstance(row[0], str)
+            and isinstance(row[1], str)
+            and _count(row[2])
+            and _matches("0|-?[1-9][0-9]{0,39}", row[3])
+            for row in tables
+        )
+        and len({(row[0], row[1]) for row in tables}) == len(tables)
+        and isinstance(schema, dict)
+        and schema.keys() <= KINDS
+        and all(
+            isinstance(item, list)
+            and len(item) == 2
+            and _count(item[0])
+            and _matches("[0-9a-f]{64}", item[1])
+            for item in schema.values()
+        )
+    )
+
+
+def _parse(raw: bytes) -> tuple[str, dict]:
+    try:
+        first, *rows = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line]
+        label, snapshot, version, encoding, large_objects, extensions = first
+        if label != "database" or not _matches(SNAPSHOT.pattern, snapshot):
+            raise ValueError
+        result = {
+            "method": METHOD,
+            "server_version_num": version,
+            "encoding": encoding,
+            "large_objects": large_objects,
+            "extensions": extensions,
+            "tables": [row[1:] for row in rows if row[0] == "table"],
+            "schema": {row[1]: row[2:] for row in rows if row[0] == "schema"},
+        }
+        if len(rows) != len(result["tables"]) + len(result["schema"]) or not valid_fingerprint(
+            result
+        ):
+            raise ValueError
+        return snapshot, result
+    except (ValueError, TypeError, LookupError, RecursionError):
+        raise OperationError("PostgreSQL returned an invalid backup fingerprint.") from None
+
+
+def _stop(process: subprocess.Popen) -> None:
+    # EOF ends an idle session. SIGINT makes psql cancel a query still running
+    # on the server, which killing the client alone would not do.
+    with suppress(OSError):
+        process.stdin.close()
+    with suppress(ProcessLookupError):
+        process.send_signal(signal.SIGINT)
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+    process.stdout.close()
+
+
+@contextmanager
+def capture(
+    env: dict[str, str],
+    work: Path,
+    timeout: float,
+    lock_fd: int,
+    command: Sequence[str] = ("psql",),
+) -> Iterator[tuple[str, dict] | None]:
+    """Yield a held snapshot and its fingerprint, or None if one cannot be taken.
+
+    An unavailable fingerprint must never cost the operator a backup. The caller
+    reports it and takes an ordinary dump. A command prefix selects another client.
+    """
+    script = Path(__file__).with_name("fingerprint.sql").read_bytes()
+    try:
+        process = subprocess.Popen(
+            [
+                *command,
+                "-XqAtw",
+                "-v",
+                f"limit_ms={max(1, int(timeout * 1000))}",
+                "-f",
+                "-",
+            ],
+            cwd=work,
+            env=env,
+            # An orphaned session must keep the service lock, like other tools.
+            pass_fds=(lock_fd,),
+            start_new_session=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        yield None
+        return
+    try:
+        captured = None
+        try:
+            # The script fits in a pipe buffer. The open pipe then keeps the session alive.
+            with suppress(BrokenPipeError):
+                process.stdin.write(script)
+                process.stdin.flush()
+            data = bytearray()
+            for chunk in response_chunks(process, time.monotonic() + timeout):
+                data += chunk
+                if len(data) > MAX_FINGERPRINT_BYTES:
+                    raise OperationError("Backup fingerprint exceeds its size limit.")
+            captured = _parse(bytes(data))
+        except OperationError:
+            # Release its locks before the ordinary dump starts.
+            _stop(process)
+        yield captured
+    finally:
+        _stop(process)

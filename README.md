@@ -12,57 +12,66 @@ the restored schema and row hashes with expectations recorded at backup time.
 
 [한국어](README.ko.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/architecture.md)
 
-## Try a recovery drill on one machine
-
-Start Docker and run this from a checkout. No database, credentials or configuration required.
+## Is my backup any good?
 
 ```sh
-./demo/run-recovery-drill.sh
-cat recovery-report.json
+finrecover backup shop
+finrecover verify shop
 ```
 
 ```text
-PostgreSQL backup         PASS
-Encrypted snapshot        PASS
-Isolated restore          PASS
-Schema verification       PASS
-Data hash verification    PASS
-Source preservation       PASS
-Restored stock: 13 units   |   Source after later receipt: 20 units
+shop  d9c5feb990d7  2026-12-23T12:46:11.011169+00:00
+
+Backup integrity         PASS
+Restore in container     PASS   PostgreSQL 16, 4.0s
+Compare with backup      PASS   4 tables, 1,020,105 rows
+
+VERIFIED
 ```
 
-The [synthetic drill](demo/README.md) backs up a ledger holding **13 units**, adds
-7 more to the source only, and restores the snapshot. The restore must show 13,
-not the source's current 20, so an accidental copy of the live database fails.
-A changed row also fails, even when the balance still matches. It accepts no
-external backup or target. CI runs this command on Linux x86-64 and ARM64 for
-every pull request and push to main ([example run](https://github.com/wjyi0615/finrecover/actions/runs/48065410094)).
-The guide also covers native macOS setup without Docker.
+`verify` restores the backup into a throwaway PostgreSQL container with no network,
+compares every table with what was recorded at backup time, and removes the container.
+It never connects to your database and has no option to choose a restore target.
+
+## Set up
+
+You need Python 3.12+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Docker,
+[Restic](https://restic.net) and the PostgreSQL client tools. FinRecover is not on PyPI yet,
+so run it from a checkout:
+
+```sh
+uv sync --locked
+uv run finrecover init      # writes finrecover.yaml, which names environment variables
+export DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require'
+export RESTIC_REPOSITORY=/path/to/repository RESTIC_PASSWORD=...
+restic init                 # once, for a new repository
+uv run finrecover doctor
+```
+
+No database at hand? `./demo/run-recovery-drill.sh` needs only Docker. See the
+[synthetic drill](demo/README.md).
 
 ## What works today
 
 | Capability | Status |
 | --- | --- |
-| `init`, `validate`, `doctor`: strict YAML, credentials only as environment references | Supported |
-| `backup`, `snapshots`: PostgreSQL custom dump into encrypted Restic snapshots | Supported |
-| `status`, `history`: per-service job records in local SQLite | Supported |
-| Interrupted backup handling: the next run inspects unfinished work under a lock | Supported |
-| Restore into an isolated empty database with schema and row verification | Synthetic drill and CI only |
-| `restore` and `verify` commands for your own backups | **Disabled** until a deployment qualifies ([#7](https://github.com/wjyi0615/finrecover/issues/7)) |
+| `backup`, `snapshots`: PostgreSQL dumps in encrypted Restic snapshots | Supported |
+| `verify`: restore into a disposable container and compare | Supported |
+| `status`, `history`: job records in local SQLite | Supported |
+| Restore into an existing server | Not available ([#7](https://github.com/wjyi0615/finrecover/issues/7)) |
 
-Do not use this version to protect production data. It is not published to PyPI.
+This is experimental software. Do not make it your only backup of production data.
+`verify` does not cover extensions outside the official image, roles and grants, or
+large object contents. See [the full limits](docs/backup.md#verify-a-backup).
 
-## How the drill works
+## How it works
 
 ```mermaid
 flowchart LR
-  S[(Source PostgreSQL)] -->|pg_dump custom| A[Private archive + signed receipt]
-  A -->|restic backup| R[(Encrypted Restic repository)]
-  R -->|retrieve and check signature| L[Restricted loader<br/>one transaction]
-  L --> T[(Fresh cluster<br/>private socket, no TCP)]
-  T --> V[Separate read-only verifier<br/>catalog + row SHA-256]
-  V --> J[recovery-report.json<br/>+ linked SQLite jobs]
-  S -.->|unchanged after restore?| V
+  S[(Your PostgreSQL)] -->|one snapshot| D[pg_dump + fingerprint]
+  D -->|encrypted| R[(Restic repository)]
+  R -->|SHA-256 checked| C[(Throwaway container<br/>no network)]
+  C -->|same queries| V{Fingerprints match?}
 ```
 
 ## Design decisions
@@ -72,90 +81,9 @@ flowchart LR
 - [No database writes without independent authorization](docs/decisions/0004-restore-authorization.md): a snapshot identifies bytes, not who produced them.
 - [One conditional update per job record](docs/decisions/0005-local-job-history.md): two finishers cannot both claim a job.
 - [A fresh cluster per trial](docs/decisions/0007-closed-allocation.md): never adopt an existing or ambiguous server as a restore target.
+- [Verify in a disposable container](docs/decisions/0010-disposable-verify.md): the tool creates its own target, so it cannot write to yours.
 
 All decisions are in [docs/decisions](docs/decisions/).
-
-## Product status in detail
-
-Lightweight, self-hosted, agentless-first infrastructure operations, focused on
-recovery readiness. FinRecover aims to connect PostgreSQL tools and Restic into
-one auditable backup and isolated recovery workflow without changing application code.
-
-**Experimental. Deployment qualification is pending.**
-Supports configuration checks, PostgreSQL custom
-backups and encrypted Restic snapshot storage/listing. Backups record local SQLite
-history. Run `finrecover status` for the latest recorded job per service or
-`finrecover history SERVICE --limit 10 --json` for recent jobs. Product restore
-and verification remain disabled.
-
-The [disposable trials](https://github.com/wjyi0615/finrecover/pull/62) exercise
-restricted restore, independent verification and linked history with synthetic
-data. No deployment has qualified for installed recovery. Start with the
-[host failure check](docs/recovery.md#deployment-preflight) before planning a site trial.
-
-During a maintenance window, [`backup SERVICE --check-profile`](docs/backup.md#optional-object-profile-check)
-can check a narrow PostgreSQL 15 ledger schema and its actual dump. This blocks
-writes and grants no recovery authorization. To also record private unsigned
-schema, counts and row hashes from the dump snapshot, use
-[`--capture-evidence`](docs/backup.md#capture-unsigned-verification-evidence).
-A separately enrolled producer can use
-[`--sign-receipt`](docs/backup.md#issue-a-signed-producer-receipt) to capture,
-read back and sign the current backup. Ordinary backups skip these steps.
-
-After a crash, the next backup checks unfinished work under the service lock.
-If upload was possible, inspect the reported job and repository before another
-attempt. See [interrupted backups](docs/backup.md#after-a-controller-crash).
-
-Keep controller state and repositories outside the checkout. Backups require
-a writable private state directory. For upgrades, inspect unfinished jobs
-before switching versions. Older jobs can lack the evidence needed for
-automatic reconciliation. See [local queries](docs/backup.md#query-local-jobs).
-See [backup setup and limits](docs/backup.md). Do not use this version to protect production data.
-
-## Development quick start
-
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
-From a checkout of this branch:
-
-```sh
-uv sync --locked --group dev
-uv run --locked finrecover --help
-uv run --locked finrecover --version
-uv run --locked finrecover init
-# Set the environment variables referenced in finrecover.yaml before validating.
-uv run --locked finrecover validate --json
-uv run --locked finrecover doctor --json
-uv run --locked ruff check .
-uv run --locked ruff format --check .
-uv run --locked pytest
-uv build --no-sources
-```
-
-Configuration validation is offline: it checks schema and nonempty environment
-references, not connectivity or credential validity. `init` refuses to overwrite
-existing entries. `doctor` reports missing PostgreSQL/Restic tools with exit 1;
-Docker/Compose are optional. The unit suite does not require these external tools.
-See [configuration and CLI contracts](docs/configuration.md) for setup, JSON,
-exit codes, privacy rules and limitations. The package is not published to PyPI.
-Do not assume `pip install finrecover` installs this project.
-
-## v0.1.0 target
-
-- Strict YAML configuration using environment references for credentials.
-- PostgreSQL logical dumps, encrypted Restic snapshots and snapshot listing.
-- Restoration into a proven isolated, empty test database with post-restore checks.
-- SQLite job history and single-controller, per-service operation locking.
-- Synthetic PostgreSQL/Restic integration tests in Docker Compose.
-
-See [testable requirements](docs/requirements-v0.1.md) and the
-[recovery safety design](docs/recovery.md). Restic snapshot integrity does not
-prove that a database or application can recover. FinRecover's intended value is
-verified recovery evidence, not a replacement backup engine.
-
-Linux AMD64 and ARM64 are the target platforms. The CI definition covers Python
-3.12 and 3.13 on both Linux architectures; a workflow file is not evidence that CI
-has run. Local execution and CI results are recorded in the PR. macOS is a
-development environment, not a claim of Linux runtime validation.
 
 ## Contributing and security
 

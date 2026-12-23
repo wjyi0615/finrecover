@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from finrecover.config import Config, ConfigError, Service
+from finrecover.fingerprint import capture
 from finrecover.history import History, HistoryError, open_history
 from finrecover.observations import MAX_RECEIPT_BYTES, PROFILE
 from finrecover.process import OperationError, ToolTimeout, run_tool
@@ -114,11 +115,12 @@ def private_directory(path: Path) -> None:
 
 
 @contextmanager
-def service_lock(state: Path, name: str):
+def service_lock(state: Path, name: str, operation: str = "backup"):
     private_directory(state)
     directory = state / name
     private_directory(directory)
-    fd = os.open(directory / "backup.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    path = directory / f"{operation}.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         info = os.fstat(fd)
         if (
@@ -131,8 +133,10 @@ def service_lock(state: Path, name: str):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise OperationError("Another backup for this service is still running.") from None
-        if not os.path.samestat(os.fstat(fd), (directory / "backup.lock").lstat()):
+            raise OperationError(
+                f"Another {operation} for this service is still running."
+            ) from None
+        if not os.path.samestat(os.fstat(fd), path.lstat()):
             raise OperationError("Service lock changed. Inspect local state.")
         yield directory, fd
     finally:
@@ -193,16 +197,24 @@ def _dump(
     lock_fd: int,
     check_profile: bool,
     capture_evidence: bool,
+    fingerprint: bool,
 ) -> tuple[dict, dict | None]:
     started = utc_now()
     archive = work / "database.dump"
     archive.touch(mode=0o600)
     command = ["pg_dump", "--format=custom", "--no-password", "--file=database.dump"]
     observations = None
+    recorded = None
     if check_profile or capture_evidence:
         observations = checked_dump(
             command, pg_env, work, timeout, lock_fd, capture_evidence=capture_evidence
         )
+    elif fingerprint:
+        with capture(pg_env, work, timeout, lock_fd) as captured:
+            if captured is not None:
+                snapshot, recorded = captured
+                command.append(f"--snapshot={snapshot}")
+            run_tool(command, pg_env, work, timeout, "pg_dump", lock_fd)
     else:
         run_tool(command, pg_env, work, timeout, "pg_dump", lock_fd)
     with archive.open("rb") as stream:
@@ -221,6 +233,8 @@ def _dump(
         "archive_sha256": digest,
         "recovery_point": None,
     }
+    if recorded is not None:
+        manifest |= {"format_version": 2, "fingerprint": recorded}
     with open(work / "manifest.json", "x", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
         json.dump(manifest, stream)
     return manifest, observations
@@ -410,6 +424,7 @@ def backup_service(
     check_profile: bool = False,
     capture_evidence: bool = False,
     sign_receipt: bool = False,
+    fingerprint: bool = True,
 ) -> dict:
     capture_evidence = capture_evidence or sign_receipt
     state = state.absolute()
@@ -437,6 +452,7 @@ def backup_service(
                         lock_fd,
                         check_profile,
                         capture_evidence,
+                        fingerprint,
                     )
                     if capture_evidence:
                         if not observations:
@@ -465,8 +481,10 @@ def backup_service(
                             f"{reason} Job {run_id}: a snapshot may exist. Check before retrying."
                         ) from None
                     raise
+                recorded = "fingerprint" in manifest
                 result = {
-                    **manifest,
+                    # Table names stay in the encrypted manifest, not in CLI output.
+                    **{key: manifest[key] for key in manifest if key != "fingerprint"},
                     "snapshot_id": identifier,
                     "completed_at": utc_now(),
                     "duration_seconds": round(time.monotonic() - timer, 6),
@@ -480,6 +498,14 @@ def backup_service(
                     archive_bytes=manifest["archive_bytes"],
                     archive_sha256=manifest["archive_sha256"],
                 )
+                if fingerprint and not (check_profile or capture_evidence):
+                    result["fingerprint"] = "recorded" if recorded else "unavailable"
+                    if not recorded:
+                        result["message"] = (
+                            "Backup succeeded without a fingerprint. A later restore cannot be "
+                            "compared with this backup. Check psql, server version 11 or newer, "
+                            "a direct connection and the timeout."
+                        )
                 if check_profile or capture_evidence:
                     result["object_profile"] = PROFILE
                     result["recovery_authorized"] = False

@@ -56,6 +56,16 @@ Text success prints the same curated result; text errors go to stderr.
    is failure. A missing/invalid summary is unconfirmed, even if a snapshot exists.
 6. Remove temporary data and release the lock. No automatic retries.
 
+### Fingerprint for later verification
+
+Unless `--no-fingerprint` is given, the backup also records row counts and hashes from
+the snapshot that pg_dump uses. This reads each table once more and holds the same kind
+of lock as pg_dump, which does not block reads or writes. It needs `psql`, PostgreSQL 11
+or newer and a direct connection, not a transaction-mode pooler. The timeout applies
+to it separately. The result shows `"fingerprint": "recorded"`. If it shows
+`"unavailable"`, the backup itself succeeded but cannot be compared later. The options
+`--check-profile`, `--capture-evidence` and `--sign-receipt` do not record one.
+
 The encrypted manifest stores service/run identifiers, operation start and dump
 completion UTC times, archive size/hash and `recovery_point: null`. Final CLI output
 also has upload completion time, full snapshot ID and elapsed monotonic duration.
@@ -149,6 +159,34 @@ JSON response, returning only full IDs, service and normalized UTC snapshot time
 Raw hostname/path/username/tags/backend diagnostics are never displayed. Tags are
 organizational provenance, not authentication against a malicious repository writer.
 Service names must be unique across configurations sharing a repository.
+
+## Verify a backup
+
+```sh
+finrecover verify example-postgres
+finrecover verify example-postgres --snapshot 1a2b3c4d --json
+```
+
+This downloads the newest or selected backup, checks its SHA-256, restores it into a new
+`postgres` container and compares it with the fingerprint. The container has no network
+and is removed afterwards, including on Ctrl+C. The source database is never contacted.
+You need Docker on this machine, `pg_restore`, the repository settings and free disk space for
+the archive and the restored data. The first run may download the official image.
+
+| Outcome | Meaning | Exit |
+| --- | --- | --- |
+| `VERIFIED` | Restored, and matches the fingerprint | 0 |
+| `FAILED` | PostgreSQL rejected the backup, or its contents differ. `differences` lists up to 20 | 1 |
+| `RESTORED_ONLY` | Restored, but the backup has no fingerprint | 3 |
+| `UNSUPPORTED` | Cannot be judged here, for example a missing extension | 3 |
+
+Exit 1 with `ok: false` and `messages` instead of a result means that the check did not finish. It says
+nothing about the backup. Invalid settings exit 2.
+
+Not covered: extensions outside the official image, row security policies that name
+roles, cluster roles, ownership and grants, sequence positions, large object contents,
+function bodies and constraint expressions. Differences in these are not reported.
+See [ADR 0010](decisions/0010-disposable-verify.md) for the isolation and its limits.
 
 ## Security and failure boundaries
 
@@ -300,7 +338,7 @@ The CLI omits those details. Restic and SQLite formats are unchanged.
 Use this experimental mode only on a dedicated trusted producer with the
 [same capture prerequisites](#capture-unsigned-verification-evidence).
 It includes profile and observation capture. It never accepts a saved
-observations file as signing input. Product restore and verify remain disabled.
+observations file as signing input. It does not authorize a restore.
 
 ### Manual enrollment
 
