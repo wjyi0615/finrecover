@@ -33,7 +33,7 @@ Restore in container     PASS   PostgreSQL 16, 0.1s
 Compare with dump        PASS   4 tables, 3,717 rows
 
 RESTORABLE
-Every table holds the rows in the dump. FinRecover did not see the source database,
+Every table holds as many rows as the dump. FinRecover did not see the source database,
 so changes made before the dump cannot be detected.
 ```
 
@@ -44,7 +44,8 @@ A file in a backed-up directory keeps its full path, such as `/var/backups/shop.
 - FinRecover uses the newest snapshot that contains the file. Narrow it down with `--host`,
   `--tag` or `--snapshot`.
 - Custom (`-Fc`) and tar (`-Ft`) archives and plain SQL dumps all work, gzipped or not.
-  Directory-format dumps and `pg_dumpall` output do not.
+  Directory-format dumps and `pg_dumpall` output do not. Dumps made with `--inserts` are
+  reported as `UNSUPPORTED`, because FinRecover counts the rows in `COPY` data.
 - Restic runs only read-only commands, with `--no-lock`. Read-only and append-only credentials
   work, and so does any backend Restic supports.
 - No configuration file and no database credentials are needed. FinRecover never connects
@@ -93,8 +94,9 @@ client from the [PostgreSQL apt repository](https://www.postgresql.org/download/
 
 ## What `RESTORABLE` proves, and what it does not
 
-`RESTORABLE` means the dump is complete and readable: PostgreSQL accepted every statement, and
-each table holds exactly the rows stored in the dump. A truncated or damaged dump fails.
+`RESTORABLE` means PostgreSQL restored the whole dump without an error, and each table holds as
+many rows as the dump's `COPY` data. A truncated dump fails. Row contents are not compared one by
+one.
 
 It cannot tell whether the dump matched your database when it was taken. A dump from the wrong
 database, or one that silently skipped a schema, still restores. To catch that too, let

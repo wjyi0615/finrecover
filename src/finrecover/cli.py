@@ -491,7 +491,7 @@ def show_external(result: dict) -> None:
         else:
             step("Compare with dump", "FAIL")
     elif "postgres_major" not in result:
-        step("Read dump", "FAIL")
+        step("Read dump", "FAIL" if outcome == "FAILED" else "SKIP")
     else:
         step("Restore in container", "FAIL" if outcome == "FAILED" else "SKIP")
     for difference in result["differences"]:
