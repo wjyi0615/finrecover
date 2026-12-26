@@ -19,7 +19,7 @@ lists, timeouts and checked exit codes ([ADR 0001](decisions/0001-minimal-cli.md
 | `artifact.py` | Reads a FinRecover snapshot back and checks size and SHA-256 |
 | `sandbox.py` | One disposable, network-less PostgreSQL container ([ADR 0010](decisions/0010-disposable-verify.md)) |
 | `recheck.py` | `verify SERVICE`: restore into the sandbox and compare with the fingerprint |
-| `external.py` | `verify --file`: dumps made by other tools ([ADR 0012](decisions/0012-verify-existing-backups.md)) |
+| `external.py` | `verify --file` and `--local`: dumps made by other tools ([ADR 0012](decisions/0012-verify-existing-backups.md), [ADR 0013](decisions/0013-verify-local-dumps.md)) |
 | `restore.py` | `restore --into`: a new database on a server ([ADR 0011](decisions/0011-restore-into-new-database.md)) |
 | `compare.py`, `canonical.py` | `compare`: rows of two PostgreSQL, MySQL or MariaDB databases |
 | `history.py` | SQLite job records ([ADR 0005](decisions/0005-local-job-history.md)) |
@@ -30,6 +30,7 @@ lists, timeouts and checked exit codes ([ADR 0001](decisions/0001-minimal-cli.md
 backup   PostgreSQL --pg_dump + fingerprint--> private file --restic--> snapshot
 verify   snapshot --checked copy--> sandbox container --> compare with fingerprint
 verify --file   any snapshot --restic dump (read-only)--> sandbox --> compare with dump rows
+verify --local  dump file --private copy--> sandbox --> compare with dump rows
 restore  snapshot --checked copy--> new database on a server --> compare with fingerprint
 ```
 

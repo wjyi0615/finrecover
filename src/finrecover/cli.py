@@ -380,7 +380,16 @@ def restore(
 def verify(
     service: Annotated[
         str | None,
-        typer.Argument(help="Service in finrecover.yaml. Omit when using --file."),
+        typer.Argument(help="Service in finrecover.yaml. Omit when using --local or --file."),
+    ] = None,
+    local: Annotated[
+        str | None,
+        typer.Option(
+            "--local",
+            metavar="PATH",
+            help="Verify a pg_dump file on this machine, e.g. ./shop.dump. Needs neither Restic "
+            "nor a configuration file. The file itself is only read.",
+        ),
     ] = None,
     file: Annotated[
         str | None,
@@ -414,7 +423,15 @@ def verify(
 
     Never connects to the source database or any existing server. Requires Docker.
     May download the official postgres image. With --file, Restic is used read-only.
+    With --local, a dump file on this machine is checked and Restic is not used.
     """
+    if local is not None:
+        if any(value is not None for value in (service, file, host, tag, snapshot)):
+            message = "--local takes no SERVICE, --file, --host, --tag or --snapshot."
+            report("verify", False, [message], as_json)
+            raise typer.Exit(2)
+        execute_external(local, None, None, None, state_dir, timeout, as_json, local=True)
+        return
     if file is not None:
         if service is not None:
             report("verify", False, ["Give either SERVICE or --file, not both."], as_json)
@@ -422,7 +439,7 @@ def verify(
         execute_external(file, snapshot, host, tag, state_dir, timeout, as_json)
         return
     if service is None or host is not None or tag is not None:
-        message = "Give a SERVICE, or --file for a backup made by another tool."
+        message = "Give a SERVICE, or --local or --file for a backup made by another tool."
         if service is not None:
             message = "--host and --tag apply only with --file."
         report("verify", False, [message], as_json)
@@ -432,11 +449,11 @@ def verify(
     )
 
 
-def execute_external(file, snapshot, host, tag, state_dir, timeout, as_json) -> None:
+def execute_external(file, snapshot, host, tag, state_dir, timeout, as_json, local=False) -> None:
     import math
     import signal
 
-    from finrecover.external import RESTORABLE, verify_external
+    from finrecover.external import RESTORABLE, verify_external, verify_local
     from finrecover.process import OperationError
 
     def interrupt(signum, frame):
@@ -446,7 +463,11 @@ def execute_external(file, snapshot, host, tag, state_dir, timeout, as_json) -> 
     try:
         if not math.isfinite(timeout):
             raise ConfigError(["Timeout must be a finite number of seconds."])
-        result = verify_external(file, controller_state(state_dir), timeout, snapshot, host, tag)
+        state = controller_state(state_dir)
+        if local:
+            result = verify_local(file, state, timeout)
+        else:
+            result = verify_external(file, state, timeout, snapshot, host, tag)
         ok = result["outcome"] == RESTORABLE
         if as_json:
             typer.echo(json.dumps({"command": "verify", "ok": ok, "result": result}))
@@ -480,8 +501,13 @@ def show_external(result: dict) -> None:
         typer.echo(f"{name:<24} {status:<6} {detail}".rstrip())
 
     outcome = result["outcome"]
-    typer.echo(f"{result['file']}  {result['snapshot_id'][:12]}  {result['snapshot_time']}\n")
-    step("Read from Restic", "PASS", f"{result['format']} dump")
+    if "snapshot_id" in result:
+        source = "Read from Restic"
+        origin = f"{result['snapshot_id'][:12]}  {result['snapshot_time']}"
+    else:
+        source, origin = "Read local file", result["modified"]
+    typer.echo(f"{result['file']}  {origin}\n")
+    step(source, "PASS", f"{result['format']} dump" if "format" in result else "")
     if "restore_seconds" in result:
         major, seconds = result["postgres_major"], result["restore_seconds"]
         step("Restore in container", "PASS", f"PostgreSQL {major}, {seconds:.1f}s")

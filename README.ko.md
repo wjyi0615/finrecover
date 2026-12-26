@@ -4,9 +4,9 @@
 [![CI](https://github.com/wjyi0615/finrecover/actions/workflows/ci.yml/badge.svg)](https://github.com/wjyi0615/finrecover/actions/workflows/ci.yml)
 [![License](https://img.shields.io/pypi/l/finrecover)](LICENSE)
 
-**restic에 쌓아 둔 PostgreSQL 백업, 정말 복구될까?**
+**PostgreSQL 백업, 정말 복구될까?**
 
-FinRecover는 restic 저장소에서 PostgreSQL 덤프를 꺼내 일회용 컨테이너에 복구하고, 모든 테이블을
+FinRecover는 디스크나 restic 저장소에 있는 `pg_dump` 파일을 일회용 컨테이너에 복구하고, 모든 테이블을
 확인한 뒤 컨테이너를 지웁니다. 이미 만들고 있는 백업을 그대로 검증합니다. 띄워 둘 서버 없이 명령
 하나로 동작하므로, cron이나 CI에서 백업 작업 바로 옆에 붙일 수 있습니다.
 
@@ -17,23 +17,32 @@ FinRecover는 restic 저장소에서 PostgreSQL 덤프를 꺼내 일회용 컨�
 ```sh
 pipx install finrecover        # 또는: uv tool install finrecover
 
-# restic이 읽는 환경변수 그대로
-export RESTIC_REPOSITORY=s3:s3.amazonaws.com/my-backups
-export RESTIC_PASSWORD_FILE=~/.restic-password
-
-finrecover verify --file /shop.dump
+finrecover verify --local ./shop.dump
 ```
 
 ```text
-/shop.dump  74acbed7570a  2026-12-26T19:44:22+09:00
+./shop.dump  2026-12-26T19:44:22+09:00
 
-Read from Restic         PASS   custom dump
+Read local file          PASS   custom dump
 Restore in container     PASS   PostgreSQL 16, 0.1s
 Compare with dump        PASS   4 tables, 3,717 rows
 
 RESTORABLE
 Every table holds as many rows as the dump. FinRecover did not see the source database,
 so changes made before the dump cannot be detected.
+```
+
+Docker가 필요하고, custom·tar 아카이브에는 `pg_restore`도 필요합니다. 덤프 파일은 읽기만 합니다. 백업이 끝난
+뒤에 실행하세요. 읽는 도중 파일이 바뀌면 판정하지 않고 알려 줍니다.
+
+### restic에 있는 덤프
+
+```sh
+# restic이 읽는 환경변수 그대로
+export RESTIC_REPOSITORY=s3:s3.amazonaws.com/my-backups
+export RESTIC_PASSWORD_FILE=~/.restic-password
+
+finrecover verify --file /shop.dump
 ```
 
 `--file`에는 `restic ls`에 보이는 스냅샷 안의 경로를 씁니다.
@@ -61,6 +70,8 @@ DB가 없어도 됩니다. 저장소를 받아 `./demo/run-recovery-drill.sh`를
 ```cron
 30 4 * * *  . /etc/finrecover.env && finrecover verify --file /shop.dump --json >> /var/log/finrecover.log 2>&1 || /usr/local/bin/alert "shop backup failed its restore check"
 ```
+
+디스크에 있는 덤프 파일이면 `--file` 대신 `--local /var/backups/shop.dump`를 쓰세요. restic 환경변수는 필요 없습니다.
 
 **GitHub Actions**, 정해진 시간에. 러너에는 Docker가 이미 있습니다. 직접 맞춰 쓰는 예시이며,
 이 워크플로 자체를 테스트한 것은 아닙니다.

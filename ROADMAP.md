@@ -12,6 +12,7 @@ back when needed.
 | `compare` for PostgreSQL, MySQL and MariaDB | Done |
 | `verify --file` for dumps made by other tools ([ADR 0012](docs/decisions/0012-verify-existing-backups.md)) | Done |
 | Publish to PyPI | Done |
+| `verify --local` for dump files on disk ([ADR 0013](docs/decisions/0013-verify-local-dumps.md)) | Next release |
 
 Feedback from the first users decides what comes after 0.1. Overwriting an existing database will
 not be added.

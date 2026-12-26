@@ -4,9 +4,9 @@
 [![CI](https://github.com/wjyi0615/finrecover/actions/workflows/ci.yml/badge.svg)](https://github.com/wjyi0615/finrecover/actions/workflows/ci.yml)
 [![License](https://img.shields.io/pypi/l/finrecover)](https://github.com/wjyi0615/finrecover/blob/main/LICENSE)
 
-**Your PostgreSQL backups are in Restic. Would they actually restore?**
+**You have PostgreSQL backups. Would they actually restore?**
 
-FinRecover takes a PostgreSQL dump out of a Restic repository, restores it into a throwaway
+FinRecover takes a `pg_dump` file, on disk or in a Restic repository, restores it into a throwaway
 container, checks every table and throws the container away. It works on the backups you
 already make. It is one command with no server to run, so it fits next to your backup job in
 cron or CI.
@@ -18,23 +18,32 @@ cron or CI.
 ```sh
 pipx install finrecover        # or: uv tool install finrecover
 
-# The same variables restic itself reads
-export RESTIC_REPOSITORY=s3:s3.amazonaws.com/my-backups
-export RESTIC_PASSWORD_FILE=~/.restic-password
-
-finrecover verify --file /shop.dump
+finrecover verify --local ./shop.dump
 ```
 
 ```text
-/shop.dump  74acbed7570a  2026-12-26T19:44:22+09:00
+./shop.dump  2026-12-26T19:44:22+09:00
 
-Read from Restic         PASS   custom dump
+Read local file          PASS   custom dump
 Restore in container     PASS   PostgreSQL 16, 0.1s
 Compare with dump        PASS   4 tables, 3,717 rows
 
 RESTORABLE
 Every table holds as many rows as the dump. FinRecover did not see the source database,
 so changes made before the dump cannot be detected.
+```
+
+You need Docker, and `pg_restore` for custom and tar archives. The dump file is only read. Run it
+after the backup has finished: a file that changes while it is read is reported, not judged.
+
+### Dumps in Restic
+
+```sh
+# The same variables restic itself reads
+export RESTIC_REPOSITORY=s3:s3.amazonaws.com/my-backups
+export RESTIC_PASSWORD_FILE=~/.restic-password
+
+finrecover verify --file /shop.dump
 ```
 
 `--file` is the path inside the snapshot, as `restic ls` shows it. A backup made with
@@ -65,6 +74,9 @@ anything but 0.
 ```cron
 30 4 * * *  . /etc/finrecover.env && finrecover verify --file /shop.dump --json >> /var/log/finrecover.log 2>&1 || /usr/local/bin/alert "shop backup failed its restore check"
 ```
+
+For a dump file on disk, use `--local /var/backups/shop.dump` instead of `--file`. It needs no
+Restic variables.
 
 **GitHub Actions**, on a schedule. The runner already has Docker. This is an example to adapt,
 not a tested workflow:

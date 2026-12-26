@@ -1,8 +1,9 @@
-"""Verify a PostgreSQL dump that another tool stored in a Restic repository.
+"""Verify a PostgreSQL dump that another tool made, from a local file or a Restic repository.
 
 Many teams already run `pg_dump | restic backup --stdin` or back up a dump file from
-cron. This checks those backups without changing how they are made: the file is
-read from the snapshot with Restic's read-only commands, restored into the same
+cron. Others only keep the dump file. This checks those backups without changing how
+they are made: the file is copied, or read from the snapshot with Restic's read-only
+commands, restored into the same
 disposable container that `verify` uses, and every table is compared with the
 rows the dump itself contains. FinRecover did not observe the source database, so
 this proves the dump restores completely, not that it matched the source.
@@ -12,7 +13,9 @@ import gzip
 import hashlib
 import os
 import re
+import stat
 import time
+import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -152,6 +155,42 @@ def download(env, work: Path, timeout: float, lock_fd, snapshot: str, path: str)
     return target
 
 
+def copy_local(source: Path, work: Path) -> tuple[Path, str]:
+    """Copy a local dump into a private file, so the original is only ever read."""
+    target = work / "dump"
+    try:
+        # O_NONBLOCK: opening a named pipe must not wait for a writer.
+        stream = open(source, "rb", opener=lambda p, f: os.open(p, f | os.O_NONBLOCK))
+    except IsADirectoryError:
+        raise ConfigError(
+            ["--local needs one file. Directory-format dumps are not supported."]
+        ) from None
+    except OSError:
+        raise OperationError(
+            "Cannot read the --local file. Check the path and permissions."
+        ) from None
+    with stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise ConfigError(["--local needs a regular file."])
+        if before.st_size == 0:
+            raise OperationError("The file is empty. pg_dump may have failed.")
+        if before.st_size > MAX_ARCHIVE_BYTES:
+            raise OperationError("The file exceeds the 32 GiB size policy.")
+        with open(target, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as sink:
+            while chunk := stream.read(1024 * 1024):
+                if sink.tell() + len(chunk) > MAX_ARCHIVE_BYTES:
+                    raise OperationError("The file exceeds the 32 GiB size policy.")
+                sink.write(chunk)
+        after = os.fstat(stream.fileno())
+    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        raise OperationError(
+            "The file changed while it was read. Run this after the backup has finished."
+        )
+    modified = datetime.fromtimestamp(before.st_mtime).astimezone()
+    return target, modified.isoformat(timespec="seconds")
+
+
 def decompress(path: Path) -> Path:
     with open(path, "rb") as probe:
         if probe.read(2) != b"\x1f\x8b":
@@ -161,12 +200,19 @@ def decompress(path: Path) -> Path:
         gzip.open(path, "rb") as source,
         open(plain, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as sink,
     ):
-        while chunk := source.read(1024 * 1024):
+        while chunk := _unpack(source):
             if sink.tell() + len(chunk) > MAX_ARCHIVE_BYTES:
                 raise OperationError("The unpacked file exceeds the 32 GiB size policy.")
             sink.write(chunk)
     path.unlink()
     return plain
+
+
+def _unpack(source: gzip.GzipFile) -> bytes:
+    try:
+        return source.read(1024 * 1024)
+    except (EOFError, zlib.error, gzip.BadGzipFile):
+        raise DamagedDump("The gzip file is damaged or truncated.") from None
 
 
 def detect_format(path: Path) -> str:
@@ -390,7 +436,28 @@ def verify_external(
             run_tool(restic("snapshots", *filters), env, work, timeout, "snapshot list", lock_fd)
         )
         result = {**choose_snapshot(records, snapshot, path), "file": path, "differences": []}
-        dump = decompress(download(env, work, timeout, lock_fd, result["snapshot_id"], path))
+        dump = download(env, work, timeout, lock_fd, result["snapshot_id"], path)
+        return _verify_dump(directory, work, dump, timeout, lock_fd, result)
+
+
+def verify_local(path: str, state: Path, timeout: float) -> dict:
+    """Restore one local dump file into a new disposable container. Restic is not used."""
+    if not path or "\0" in path:
+        raise ConfigError(["--local must be the path of a dump file."])
+    state = state.absolute()
+    with (
+        service_lock(state, "_external", "recovery") as (directory, lock_fd),
+        TemporaryDirectory(dir=directory, prefix="external-") as temporary,
+    ):
+        work = Path(temporary)
+        dump, modified = copy_local(Path(path), work)
+        result = {"file": path, "modified": modified, "differences": []}
+        return _verify_dump(directory, work, dump, timeout, lock_fd, result)
+
+
+def _verify_dump(directory, work, dump, timeout, lock_fd, result) -> dict:
+    try:
+        dump = decompress(dump)
         digest = hashlib.sha256()
         with open(dump, "rb") as stream:
             while chunk := stream.read(1024 * 1024):
@@ -402,14 +469,13 @@ def verify_external(
             opened = plain_contents(dump)
         else:
             opened = archive_contents(dump, work, timeout, lock_fd)
-        try:
-            with opened as contents:
-                result["postgres_major"] = contents["major"]
-                return _restore(directory, work, dump, kind, contents, timeout, lock_fd, result)
-        except DamagedDump as exc:
-            return {**result, "outcome": FAILED, "message": str(exc)}
-        except UncountableDump as exc:
-            return {**result, "outcome": UNSUPPORTED, "message": str(exc)}
+        with opened as contents:
+            result["postgres_major"] = contents["major"]
+            return _restore(directory, work, dump, kind, contents, timeout, lock_fd, result)
+    except DamagedDump as exc:
+        return {**result, "outcome": FAILED, "message": str(exc)}
+    except UncountableDump as exc:
+        return {**result, "outcome": UNSUPPORTED, "message": str(exc)}
 
 
 def _restore(directory, work, dump, kind, contents, timeout, lock_fd, result) -> dict:
