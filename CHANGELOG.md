@@ -4,6 +4,8 @@
 
 - `verify --local PATH` checks a pg_dump file on this machine. It needs neither Restic nor a
   configuration file ([ADR 0013](docs/decisions/0013-verify-local-dumps.md)).
+- A truncated tar dump is `FAILED` at once. `verify --file` waited until its timeout, one hour by
+  default, because `pg_restore` never returns when it reads such a file from stdin.
 - A damaged or truncated gzip file is `FAILED`. It ended `verify --file` with a Python traceback.
 - `verify --file` no longer reports `RESTORABLE` for a plain SQL dump that was cut off between
   statements. A dump without pg_dump's closing line is `FAILED`.

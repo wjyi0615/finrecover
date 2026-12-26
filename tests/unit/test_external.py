@@ -1,6 +1,8 @@
 import gzip
+import io
 import json
 import os
+import tarfile
 
 import pytest
 from typer.testing import CliRunner
@@ -14,6 +16,7 @@ from finrecover.external import (
     DamagedDump,
     RowCounter,
     UncountableDump,
+    check_tar,
     choose_snapshot,
     compare_counts,
     copy_local,
@@ -168,6 +171,24 @@ def test_gzip_is_unpacked_and_formats_detected(tmp_path):
     other.write_bytes(b"not a dump")
     with pytest.raises(ConfigError):
         detect_format(other)
+
+
+def test_tar_cut_anywhere_is_damaged(tmp_path):
+    whole = io.BytesIO()
+    with tarfile.open(fileobj=whole, mode="w") as archive:
+        for name, size in (("toc.dat", 700), ("1.dat", 512), ("restore.sql", 100)):
+            info = tarfile.TarInfo(name)
+            info.size = size
+            archive.addfile(info, io.BytesIO(b"x" * size))
+    data = whole.getvalue()
+    dump = tmp_path / "d.tar"
+    dump.write_bytes(data)
+    check_tar(dump)
+    # Inside data, between members, inside a header, and just before the empty blocks.
+    for length in (600, 1536, 1700, 2560, 3000, 3584):
+        dump.write_bytes(data[:length])
+        with pytest.raises(DamagedDump):
+            check_tar(dump)
 
 
 def test_count_differences():

@@ -107,4 +107,4 @@ def test_local_dump_restores_without_restic(source, options):
     # A cron job that writes the dump again must see the damage.
     dump.write_bytes(before[: len(before) * 2 // 3])
     report = safe_result(execute([*args, "--json"], bare, root, expected=1, timeout=300), env)
-    assert not report["ok"]
+    assert report["result"]["outcome"] == "FAILED"

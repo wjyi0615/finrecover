@@ -14,6 +14,7 @@ import hashlib
 import os
 import re
 import stat
+import tarfile
 import time
 import zlib
 from collections.abc import Iterator
@@ -230,6 +231,22 @@ def detect_format(path: Path) -> str:
             "Directory-format dumps and pg_dumpall output are not supported."
         ]
     )
+
+
+def check_tar(path: Path) -> None:
+    """Reject a cut tar archive here: pg_restore never returns when it reads one from stdin."""
+    try:
+        with tarfile.open(path, "r:") as archive:
+            end = 0
+            for member in archive:
+                end = member.offset_data + (member.size + 511) // 512 * 512
+    except tarfile.TarError:
+        raise DamagedDump("The tar archive is damaged or truncated.") from None
+    # A complete archive ends with empty blocks, so a cut between two members shows as well.
+    with open(path, "rb") as stream:
+        stream.seek(end)
+        if stream.read(512) != b"\0" * 512:
+            raise DamagedDump("The tar archive is damaged or truncated.")
 
 
 def unquote(identifier: str) -> str:
@@ -468,6 +485,8 @@ def _verify_dump(directory, work, dump, timeout, lock_fd, result) -> dict:
         if kind == PLAIN:
             opened = plain_contents(dump)
         else:
+            if kind == TAR:
+                check_tar(dump)
             opened = archive_contents(dump, work, timeout, lock_fd)
         with opened as contents:
             result["postgres_major"] = contents["major"]
