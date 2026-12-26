@@ -13,6 +13,8 @@
   made with `--inserts`, `--column-inserts` or `--rows-per-insert`. The outcome is `UNSUPPORTED`.
 - `verify --file` picks the newest snapshot by instant. It compared the time text, so hosts in
   different time zones could make it check an older backup.
+- A dump without any table data, such as one made with `--schema-only`, is `UNSUPPORTED`. It was
+  `RESTORABLE` with 0 tables.
 - The README and the result message say that row counts are compared, not row contents.
 
 ## 0.1.1

@@ -151,7 +151,8 @@ jobs:
             tests/integration/test_real_fingerprint.py tests/integration/test_real_verify.py \
             tests/integration/test_real_compare.py \
             tests/integration/test_real_restore.py \
-            tests/integration/test_real_external.py
+            tests/integration/test_real_external.py \
+            tests/integration/test_broken_backups.py
 
   engines:
     name: Compare engines / ${{ matrix.mysql }}

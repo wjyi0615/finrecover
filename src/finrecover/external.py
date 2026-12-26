@@ -490,6 +490,13 @@ def _verify_dump(directory, work, dump, timeout, lock_fd, result) -> dict:
             opened = archive_contents(dump, work, timeout, lock_fd)
         with opened as contents:
             result["postgres_major"] = contents["major"]
+            if not contents["counts"]:
+                # An empty table still has a data section, so this dump holds definitions only.
+                reason = (
+                    "The dump holds no table data, so there is nothing to compare. "
+                    "Was it made with --schema-only?"
+                )
+                return {**result, "outcome": UNSUPPORTED, "message": reason}
             return _restore(directory, work, dump, kind, contents, timeout, lock_fd, result)
     except DamagedDump as exc:
         return {**result, "outcome": FAILED, "message": str(exc)}

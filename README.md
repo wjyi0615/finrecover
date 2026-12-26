@@ -4,14 +4,29 @@
 [![CI](https://github.com/wjyi0615/finrecover/actions/workflows/ci.yml/badge.svg)](https://github.com/wjyi0615/finrecover/actions/workflows/ci.yml)
 [![License](https://img.shields.io/pypi/l/finrecover)](https://github.com/wjyi0615/finrecover/blob/main/LICENSE)
 
-**You have PostgreSQL backups. Would they actually restore?**
+**Check the PostgreSQL backups you already have.**
+
+A restore can finish without an error and still lose half of your data.
 
 FinRecover takes a `pg_dump` file, on disk or in a Restic repository, restores it into a throwaway
-container, checks every table and throws the container away. It works on the backups you
-already make. It is one command with no server to run, so it fits next to your backup job in
+container, checks that nothing was cut off and throws the container away. Your backup job stays as
+it is. FinRecover is one command with no server to run, so it fits next to your backup job in
 cron or CI.
 
 [한국어](https://github.com/wjyi0615/finrecover/blob/main/README.ko.md) · [Changelog](https://github.com/wjyi0615/finrecover/blob/main/CHANGELOG.md) · [Roadmap](https://github.com/wjyi0615/finrecover/blob/main/ROADMAP.md)
+
+| Damaged backup | `psql` / `pg_restore` | FinRecover |
+| --- | --- | --- |
+| Plain SQL cut inside a table | success, 9,999 of 20,000 rows | `FAILED` |
+| Plain SQL cut between tables | success, two tables empty | `FAILED` |
+| Tar archive cut | does not finish | `FAILED` |
+| Custom archive cut | error | `FAILED` |
+| One row removed from the file | success | not noticed |
+
+[All 13 cases, what FinRecover misses and how to try it](https://github.com/wjyi0615/finrecover/blob/main/docs/broken-backups.md)
+
+Looking for a tool that also makes and schedules your backups? [Databasus](https://github.com/databasus/databasus)
+does that. FinRecover checks the ones you have.
 
 ## Quick start
 
@@ -108,10 +123,10 @@ client from the [PostgreSQL apt repository](https://www.postgresql.org/download/
 
 `RESTORABLE` means PostgreSQL restored the whole dump without an error, and each table holds as
 many rows as the dump's `COPY` data. A truncated dump fails. Row contents are not compared one by
-one.
+one. A dump without any table data is `UNSUPPORTED`.
 
 It cannot tell whether the dump matched your database when it was taken. A dump from the wrong
-database, or one that silently skipped a schema, still restores. To catch that too, let
+database, or one that silently skipped a schema, still restores. For a stricter check, let
 FinRecover take the backup. It then records each table's row count and contents from the same
 database snapshot as the dump, and `verify` compares the restored data with that record:
 
