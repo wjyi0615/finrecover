@@ -1,19 +1,55 @@
 # FinRecover
 
-**복구하거나 옮긴 데이터가 원본과 정말 같을까?**
+**restic에 쌓아 둔 PostgreSQL 백업, 정말 복구될까?**
 
-FinRecover는 이 질문에 답하는 명령줄 도구입니다. PostgreSQL을 백업하고, 그 백업이 진짜 복구되는지
-확인하고, 필요할 때 되살리고, 이전이나 업그레이드 후 두 데이터베이스를 비교합니다.
+FinRecover는 restic 저장소의 PostgreSQL 백업을 일회용 컨테이너에 복구하고, 모든 테이블을 확인한 뒤
+컨테이너를 지웁니다. 이미 만들고 있는 백업을 그대로 검증하고, 서버 없이 명령 하나로 동작해서
+기존 백업 작업 옆에 cron이나 CI로 붙일 수 있습니다.
 
 | 질문 | 명령 |
 | --- | --- |
-| 이 백업, 진짜 복구될까? | `finrecover verify shop` |
-| 되살리기 | `finrecover restore shop --into shop_restored` |
-| 새 DB에 같은 데이터가 있을까? | `finrecover compare OLD_DB NEW_DB` |
+| cron이 저장한 덤프, 복구될까? | `finrecover verify --file /shop.dump` |
+| 원래 DB 내용이 다 들어 있을까? | `finrecover backup shop` 후 `finrecover verify shop` |
+| 사고 후 되살리기 | `finrecover restore shop --into shop_restored` |
 
 [English](README.md) · [로드맵](ROADMAP.md) · [설계](docs/architecture.md)
 
-## 이 백업, 진짜 복구될까?
+## 이미 있는 백업 검증하기
+
+스크립트가 이미 `pg_dump -Fc shop | restic backup --stdin --stdin-filename shop.dump`를 실행하거나
+`shop.sql.gz` 파일을 백업하고 있다면, 그 파일을 지정하면 됩니다. `restic`과 같은
+`RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` 환경변수를 쓰고, 설정 파일이나 DB 접속 정보는 필요 없습니다.
+
+```sh
+export RESTIC_REPOSITORY=s3:s3.amazonaws.com/my-backups RESTIC_PASSWORD_FILE=~/.restic-pw
+finrecover verify --file /shop.dump
+```
+
+```text
+/shop.dump  74acbed7570a  2026-12-26T19:44:22+09:00
+
+Read from Restic         PASS   custom dump
+Restore in container     PASS   PostgreSQL 16, 0.1s
+Compare with dump        PASS   4 tables, 3,717 rows
+
+RESTORABLE
+Every table holds the rows in the dump. FinRecover did not see the source database,
+so changes made before the dump cannot be detected.
+```
+
+- 그 파일이 들어 있는 가장 최근 스냅샷을 고릅니다. `--host`, `--tag`, `--snapshot`으로 좁힐 수 있습니다.
+- custom(`-Fc`), tar(`-Ft`) 아카이브와 plain SQL 덤프를 지원하고, gzip으로 압축돼 있어도 됩니다.
+  directory 형식 덤프와 `pg_dumpall` 결과는 지원하지 않습니다.
+- restic은 `--no-lock`으로 읽기 명령만 실행하므로 읽기 전용이나 append-only 자격증명으로도 동작합니다.
+  restic이 지원하는 모든 저장소를 쓸 수 있습니다.
+- 잘리거나 깨진 덤프는 종료 코드 1로 실패합니다. 3은 판단할 수 없었다는 뜻입니다
+  (예: 공식 이미지에 없는 확장 기능).
+
+## 원래 DB 내용이 다 들어 있는지 증명하기
+
+덤프가 문제없이 복구돼도, 잘못된 DB에서 받았거나 형식은 멀쩡하게 잘렸다면 행이 빠져 있을 수 있습니다.
+FinRecover로 백업하면 같은 DB 스냅샷에서 테이블별 행 수와 내용도 기록하고, `verify`가 복구된
+데이터를 그 기록과 비교합니다.
 
 ```sh
 finrecover backup shop
@@ -30,9 +66,14 @@ Compare with backup      PASS   4 tables, 1,020,105 rows
 VERIFIED
 ```
 
-`verify`는 백업을 네트워크가 없는 일회용 PostgreSQL 컨테이너에 복구하고, 모든 테이블을
-백업 시점의 기록과 비교한 뒤 컨테이너를 지웁니다. 원본 DB에는 접속하지 않으며, 복구
-대상을 지정하는 옵션도 없습니다.
+`verify`는 원본 DB에 접속하지 않으며, 복구 대상을 지정하는 옵션도 없습니다.
+
+## 다른 도구와의 차이
+
+[Databasus](https://github.com/databasus/databasus), [BackupDrill](https://github.com/backupdrill/cli)처럼
+백업을 실제로 복구해 보는 도구가 여럿 있습니다. 이 도구들은 자기가 만든 백업을 검증합니다.
+FinRecover는 다른 도구나 단순한 스크립트가 restic에 저장한 덤프도 검증하므로, 백업 방식을 바꾸지 않고
+복구 확인만 추가할 수 있습니다. 따로 띄울 서버, 웹 UI, 에이전트가 없는 CLI 하나입니다.
 
 ## 되살리기
 
@@ -45,7 +86,7 @@ finrecover restore shop --into shop_restored
 이름이 생깁니다. 소유자와 권한을 설정하고 앱을 전환하는 일은 직접 하세요. 백업 안의 SQL이 그 서버에서
 실행되므로 믿을 수 있는 저장소만 쓰고, 슈퍼유저 대신 `CREATEDB` 권한만 있는 계정을 쓰세요.
 
-## 두 데이터베이스 비교
+## 덤으로: 두 데이터베이스 비교
 
 업그레이드나 이전 후 새 DB에 같은 데이터가 있는지 확인합니다. PostgreSQL, MySQL, MariaDB를
 어떤 조합으로든 비교할 수 있습니다.
@@ -104,7 +145,8 @@ DB가 없다면 저장소를 받은 뒤 Docker만으로 `./demo/run-recovery-dri
 | --- | --- |
 | `backup`, `snapshots`: PostgreSQL 덤프를 암호화된 Restic 스냅샷으로 저장 | 지원 |
 | `compare`: PostgreSQL, MySQL, MariaDB를 어떤 조합으로든 비교 | 지원 |
-| `verify`: 일회용 컨테이너에 복구해 비교 | 지원 |
+| `verify --file`: 다른 도구로 만든 덤프, 모든 restic 저장소 | 지원 |
+| `verify`: 일회용 컨테이너에 복구해 백업 시점 기록과 비교 | 지원 |
 | `restore`: 서버의 새 DB로 복구, 기존 DB는 덮어쓰지 않음 | 지원 |
 | `status`, `history`: 작업 이력을 로컬 SQLite에 기록 | 지원 |
 

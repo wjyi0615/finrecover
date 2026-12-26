@@ -160,7 +160,8 @@ jobs:
           uv run --locked pytest -q --basetemp="$HOME/finrecover-tests" \
             tests/integration/test_real_fingerprint.py tests/integration/test_real_verify.py \
             tests/integration/test_real_compare.py \
-            tests/integration/test_real_restore.py
+            tests/integration/test_real_restore.py \
+            tests/integration/test_real_external.py
 
   engines:
     name: Compare engines / ${{ matrix.mysql }}

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "finrecover"
 version = "0.1.0"
-description = "Check that restored or migrated data is really the same as the original. PostgreSQL backup, verify and restore, plus comparison with MySQL and MariaDB."
+description = "Prove that PostgreSQL backups in Restic actually restore, including dumps made by other tools. One CLI, a throwaway container, no server."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
