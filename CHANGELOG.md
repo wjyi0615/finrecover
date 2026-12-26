@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - `verify --local PATH` checks a pg_dump file on this machine. It needs neither Restic nor a
   configuration file ([ADR 0013](docs/decisions/0013-verify-local-dumps.md)).

@@ -1,6 +1,6 @@
 # Roadmap
 
-**0.1** is published on [PyPI](https://pypi.org/project/finrecover/). Its goal: prove that
+The latest release is on [PyPI](https://pypi.org/project/finrecover/). Its goal: prove that
 PostgreSQL backups in Restic restore, including backups that another tool made, and bring them
 back when needed.
 
@@ -12,7 +12,7 @@ back when needed.
 | `compare` for PostgreSQL, MySQL and MariaDB | Done |
 | `verify --file` for dumps made by other tools ([ADR 0012](docs/decisions/0012-verify-existing-backups.md)) | Done |
 | Publish to PyPI | Done |
-| `verify --local` for dump files on disk ([ADR 0013](docs/decisions/0013-verify-local-dumps.md)) | Next release |
+| `verify --local` for dump files on disk ([ADR 0013](docs/decisions/0013-verify-local-dumps.md)) | Done |
 
-Feedback from the first users decides what comes after 0.1. Overwriting an existing database will
-not be added.
+Feedback from the first users decides what comes next. Overwriting an existing database will not
+be added.
