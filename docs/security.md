@@ -2,7 +2,8 @@
 
 Private staged backups, bounded process diagnostics, per-service locking and
 local SQLite history are implemented. See [backup boundaries](backup.md).
-Product recovery remains disabled pending the [recovery requirements](recovery.md).
+Restores go only into targets the run creates: a disposable container for `verify` and a new
+database for `restore` ([ADR 0010](decisions/0010-disposable-verify.md), [ADR 0011](decisions/0011-restore-into-new-database.md)).
 
 | Threat | Required control | Test before operational release |
 | --- | --- | --- |

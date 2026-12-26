@@ -40,7 +40,6 @@ jobs:
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/finrecover-wheel/bin/finrecover" --help
           test "$("$RUNNER_TEMP/finrecover-wheel/bin/finrecover" --version)" = '0.1.0'
-          "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from importlib.resources import files; assert files("finrecover").joinpath("profile.sql").read_bytes()'
           "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from importlib.resources import files; assert files("finrecover").joinpath("fingerprint.sql").read_bytes() and files("finrecover").joinpath("session.sql").read_bytes()'
           "$RUNNER_TEMP/finrecover-wheel/bin/python" -c 'from finrecover.history import JOBS_V2; assert JOBS_V2'
           "$RUNNER_TEMP/finrecover-wheel/bin/finrecover" init --json
@@ -97,16 +96,6 @@ jobs:
         run: |
           ./demo/run-recovery-drill.sh
           python3 tests/integration/check_demo.py
-      - name: Qualify closed allocation offline and check separate identity
-        run: |
-          bash tests/integration/enrollment.sh finrecover-test
-          docker compose -p finrecover-test -f tests/integration/compose.yaml run --rm --no-deps --user nobody closed sh -ec 'test "$(id -u)" != 0 && test ! -r /handoff/archive && test ! -r /handoff/bundle'
-      - name: Check session eviction and ordinary restart after authority loss
-        run: bash tests/integration/fence.sh finrecover-test
-      - name: Exercise the enrolled signed drill under an independent deadline
-        run: python3 tests/integration/enrolled_deadline.py finrecover-test
-      - name: Reproduce unsafe shared admission and simultaneous timer suspension
-        run: python3 tests/integration/shared_admission.py finrecover-test
       - name: Remove disposable containers
         if: always()
         run: docker compose -p finrecover-test -f tests/integration/compose.yaml down --volumes --remove-orphans
@@ -209,18 +198,3 @@ jobs:
           umask 077
           export "$VARIABLE=mysql://root:disposable-mysql-only@127.0.0.1:3306/x"
           uv run --locked pytest -q --basetemp="$HOME/finrecover-tests" tests/integration/test_real_engines.py
-
-  reboot:
-    name: Disposable Linux power cycle
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Install guest test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 fakeroot
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - run: docker build -t finrecover-integration:local -f tests/integration/Dockerfile .
-      - run: bash tests/integration/reboot.sh

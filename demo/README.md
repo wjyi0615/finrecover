@@ -1,8 +1,8 @@
-# Run a PostgreSQL recovery drill
+# Run a recovery drill
 
-Use a trusted checkout on a development machine. Start Docker Desktop on macOS
-or Docker Engine on Linux. The first build needs internet access. You do not
-need a running database, a Restic repository, credentials or a YAML file.
+This drill runs FinRecover's own commands against a throwaway PostgreSQL cluster and Restic
+repository. You need Docker and a checkout. You do not need a database, a repository,
+credentials or a configuration file. The first build needs internet access.
 
 ```sh
 git clone https://github.com/wjyi0615/finrecover.git
@@ -11,82 +11,67 @@ cd finrecover
 cat recovery-report.json
 ```
 
-The drill creates an inventory ledger with 10 opening units, a receipt of 5
-and a shipment of 2. It backs up **13** units, then adds 7 only to the source.
-An accidental copy of the latest source would therefore fail verification.
+The drill creates an inventory ledger: 10 opening units, a receipt of 5 and a shipment of 2,
+so **13** units. Then it:
 
-Expected successful output after setup
+1. runs `finrecover backup shop`,
+2. records a later receipt of 7 in the source only, so the source now holds 20 units,
+3. runs `finrecover restore shop --into shop_restored`, and
+4. checks that the new database holds the backup's 13 units and the source still holds 20.
+
+A restore that copied the live source instead of the backup would show 20 and fail.
 
 ```text
-PostgreSQL backup         PASS
-Encrypted snapshot        PASS
-Isolated restore          PASS
-Schema verification       PASS
-Data hash verification    PASS
-Source preservation       PASS
+Backup                         PASS
+Restore into a new database    PASS
+Compare with backup            PASS
+Source unchanged               PASS
 Restored stock: 13 units   |   Source after later receipt: 20 units
 Recovery drill completed.
-Evidence: recovery-report.json
+Report: recovery-report.json
 ```
 
-## Read the evidence
+## Read the report
 
-Check exit code 0 and top-level `status` equal to `passed`. Open the report in
-the repository root or run `python3 tests/integration/check_demo.py` to check
-the expected fields. IDs, archive bytes, timestamps and timings vary by run.
+Exit code 0 and a top-level `status` of `passed` mean that every check passed.
+`python3 tests/integration/check_demo.py` checks the expected fields. Snapshot IDs, sizes,
+timings and timestamps vary by run.
 
 | Check | What passed |
 | --- | --- |
-| PostgreSQL backup | A real custom dump completed with a signed receipt. The report includes its size and SHA-256. |
-| Encrypted snapshot | Restic listed the exact snapshot in a new password-protected repository, checked repository data and returned the archive for signature and integrity checks. |
-| Isolated restore | A restricted role loaded that archive in one transaction into a fresh, distinct cluster with a private socket and no TCP listener. |
-| Schema verification | A separate read-only session matched the restored catalog against the signed two-table profile. |
-| Data hash verification | Ordered rows matched signed counts and SHA-256 values. Compare `sha256` with `signed_sha256` for each table. The drill also checked the balance and the three SQLite job outcomes. |
-| Source preservation | Source identity, ledger structure and rows matched the state after the later receipt. All 20 units remained. |
-
-`database_restore_ns` measures the restore process. `restore_total_ns` also
-covers target setup through opening the sealed reader. Verification has its
-own timer. None measures service RTO.
+| Backup | `pg_dump` and Restic stored an encrypted snapshot, with a fingerprint of both tables. |
+| Restore into a new database | `restore` created `shop_restored`, which did not exist before, and loaded the backup into it. |
+| Compare with backup | The restored tables match the backup's fingerprint, and the stock is 13. |
+| Source unchanged | The source still holds the later receipt: 20 units. |
 
 ## What stays local
 
-The launcher takes no arguments. It creates disposable databases, keys,
-history and storage, then removes them on normal exit. Docker runs as a
-non-root user with no external network, host mounts or published ports.
-The built image may stay cached. The private report contains synthetic
-metadata and hashes. Save a copy before rerunning because each new drill
-replaces the previous demo report.
+The launcher takes no arguments. With Docker, the drill runs in one container with no network,
+no host mounts, no capabilities and a read-only root file system. The cluster listens only on
+the container's loopback. Every database, password and repository is created for the run and
+removed when it ends. The built image may stay cached. Each run replaces the previous report.
 
-One trusted account controls this exercise. Its temporary signing policy and
-editable report cannot prove independent producer trust, host fencing or
-protection against cloned credentials. `production_authorized` is always false.
-Installed restore and verify remain unavailable under
-[#7](https://github.com/wjyi0615/finrecover/issues/7).
+The drill uses an application account with `CREATEDB`, not a superuser, as the
+[README](../README.md#bring-it-back) recommends for `restore`.
 
-## Native macOS option
+## Without Docker
 
-When the Docker CLI is absent the same command uses a local non-root account,
-loopback for the synthetic source and private Unix sockets. Use a simple lowercase
-account name. Provide the following tools on PATH or as trusted local links in
-the ignored `.demo-bin/` directory.
+If the Docker CLI is absent, the launcher runs the drill natively as the current non-root user.
+Put these on PATH or link them into the ignored `.demo-bin/` directory:
 
-- uv with Python 3.12 or 3.13. It syncs the checkout environment from the lock.
-- PostgreSQL 15.20 or newer **within 15**, including `initdb`, `postgres`,
-  `psql`, `pg_dump` and `pg_restore`. The launcher checks Homebrew's
-  `opt/postgresql@15/bin` when available.
-- Restic and OpenSSH `ssh-keygen` with Ed25519 signing support.
+- uv with Python 3.12 or 3.13
+- PostgreSQL client and server tools: `initdb`, `pg_ctl`, `postgres`, `psql`, `createdb`,
+  `pg_dump` and `pg_restore`. On macOS the launcher also looks in Homebrew's
+  `opt/postgresql@15/bin`.
+- Restic
 
-If Docker is installed but stopped, start it. The launcher does not silently
-switch to native execution after a Docker failure.
+If Docker is installed but stopped, start it. The launcher does not switch to native execution
+after a Docker failure.
 
 ## If a run stops
 
-Invalid arguments exit 2. Setup or drill failure exits nonzero. A failed
-report identifies the first unsuccessful stage and marks later checks
-`not_run`. A setup failure or interruption may leave `incomplete`. A rejected
-invocation can leave an older report untouched. Never count that as a new pass.
-
-After a hard kill, check that the old container or native processes have
-stopped before removing a stale `.recovery-report.lock` or private scratch
-directory belonging to that run. Never reuse its databases. Start a fresh
-drill only after resolving the failure.
+Invalid arguments exit 2. A failed drill exits 1, and the report marks the first failed check
+and leaves later checks `not_run`. An interrupted run can leave `incomplete`. A rejected
+invocation can leave an older report untouched; never count that as a new pass. After a hard
+kill, check that the container or native processes have stopped before removing a stale
+`.recovery-report.lock`.

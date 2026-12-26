@@ -50,6 +50,9 @@ A file in a backed-up directory keeps its full path, such as `/var/backups/shop.
 - No configuration file and no database credentials are needed. FinRecover never connects
   to your database.
 
+No database at hand? In a checkout, `./demo/run-recovery-drill.sh` runs backup, a later change
+and a restore into a new database with only Docker. See the [drill](https://github.com/wjyi0615/finrecover/blob/main/demo/README.md).
+
 ## Run it every day
 
 FinRecover exits with 0 when the backup restores, 1 when it is broken, 2 for invalid input and 3

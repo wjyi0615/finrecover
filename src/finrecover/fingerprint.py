@@ -4,7 +4,9 @@ Hash sums detect damage and omissions. They do not authenticate a backup.
 """
 
 import json
+import os
 import re
+import selectors
 import signal
 import subprocess
 import time
@@ -12,10 +14,10 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from finrecover.observations import SNAPSHOT
-from finrecover.process import OperationError
-from finrecover.profile import response_chunks
+from finrecover.process import OperationError, ToolTimeout
 
+# An exported PostgreSQL snapshot name, as pg_export_snapshot() returns it.
+SNAPSHOT = re.compile("[0-9A-F]+-[0-9A-F]+-[0-9]+")
 METHOD = "row-hash-sum-v1"
 # The reader accepts manifests up to 1 MiB. Leave room for the other fields.
 MAX_FINGERPRINT_BYTES = 1000 * 1024
@@ -115,6 +117,26 @@ def _stop(process: subprocess.Popen) -> None:
         process.kill()
         process.wait()
     process.stdout.close()
+
+
+def response_chunks(process, deadline):
+    """Read one psql response, which the script ends with a line holding END."""
+    tail = b""
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise ToolTimeout("Fingerprint capture timed out.")
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                raise OperationError("psql ended before the fingerprint was complete.")
+            data = tail + chunk
+            if data.endswith(b"END\n"):
+                yield data[:-4]
+                return
+            yield data[:-4]
+            tail = data[-4:]
 
 
 @contextmanager

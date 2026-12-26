@@ -47,6 +47,9 @@ so changes made before the dump cannot be detected.
   restic이 지원하는 모든 저장소를 쓸 수 있습니다.
 - 설정 파일과 DB 접속 정보가 필요 없습니다. FinRecover는 원본 DB에 접속하지 않습니다.
 
+DB가 없어도 됩니다. 저장소를 받아 `./demo/run-recovery-drill.sh`를 실행하면 Docker만으로 백업, 이후 변경,
+새 DB로 복구까지 돌려볼 수 있습니다. [데모 설명](demo/README.md)을 참고하세요.
+
 ## 매일 자동으로 돌리기
 
 종료 코드는 0이면 복구됨, 1이면 백업이 깨짐, 2면 잘못된 입력, 3이면 판단할 수 없음입니다

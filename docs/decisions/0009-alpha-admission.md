@@ -1,5 +1,7 @@
 # ADR 0009 — Phase 5.1 recovery admission review
 
+> **Superseded.** This records a design experiment that was removed after 0.1.0. The product now restores only into targets the run creates ([ADR 0010](0010-disposable-verify.md), [ADR 0011](0011-restore-into-new-database.md), [ADR 0012](0012-verify-existing-backups.md)). The experiment's code and documents are at the [`v0.1.0` tag](https://github.com/wjyi0615/finrecover/tree/v0.1.0).
+
 Superseded by [ADR 0010](0010-disposable-verify.md) for `verify` and
 [ADR 0011](0011-restore-into-new-database.md) for `restore`. Kept as a record.
 
@@ -35,7 +37,7 @@ recovery host with one disposable, networkless Linux VM per attempt. Use the
 tested x86-64 guest first. Keep the source, Restic credentials and signing key
 outside it. Use separate bootstrap and worker accounts, private Unix sockets
 and a fresh PostgreSQL 15 cluster. Require patched 15.x tools and server
-(15.20 minimum), UTF-8 and the [signed integer-table profile](../requirements-v0.1.md#phase-5-acceptance).
+(15.20 minimum), UTF-8 and the [signed integer-table profile](https://github.com/wjyi0615/finrecover/blob/v0.1.0/docs/requirements-v0.1.md#phase-5-acceptance).
 Allow manual provisioning and enrollment. Exclude arbitrary targets, shared
 workers, resumed guests and other providers. Compose and QEMU are test tools.
 No cloud SDK or platform-specific restore implementation is required.
@@ -53,7 +55,7 @@ No cloud SDK or platform-specific restore implementation is required.
   finds a local commit without acknowledgement. Its fallback allows a gap
   after primary expiry and shares the same host. A passing test reproduces
   this risk. No test interval is an approved lease or service RTO.
-* The [guest handoff](../recovery.md#handoff-after-the-restore-client-exits)
+* The [guest handoff](https://github.com/wjyi0615/finrecover/blob/v0.1.0/docs/recovery.md#handoff-after-the-restore-client-exits)
   keeps a restricted reader under the same live authority across client exit.
   Holding that session avoids reopening database admission for verification.
   Authority loss invalidates the reference. This covers a fixed fixture only.

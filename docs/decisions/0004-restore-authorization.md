@@ -1,5 +1,7 @@
 # ADR 0004: Keep database writes disabled pending independent authorization
 
+> **Superseded.** This records a design experiment that was removed after 0.1.0. The product now restores only into targets the run creates ([ADR 0010](0010-disposable-verify.md), [ADR 0011](0011-restore-into-new-database.md), [ADR 0012](0012-verify-existing-backups.md)). The experiment's code and documents are at the [`v0.1.0` tag](https://github.com/wjyi0615/finrecover/tree/v0.1.0).
+
 Superseded by [ADR 0010](0010-disposable-verify.md) for `verify` and
 [ADR 0011](0011-restore-into-new-database.md) for `restore`. Kept as a record.
 
@@ -46,4 +48,4 @@ under one test account. This tests signature and identity matching only.
 
 Keep the product gate closed. A valid signature authenticates a claim about
 a profile. It cannot enforce the archive grammar, authorize a destination or
-maintain its isolation. See the [receipt contract](../recovery.md#detached-producer-check).
+maintain its isolation. See the [receipt contract](https://github.com/wjyi0615/finrecover/blob/v0.1.0/docs/recovery.md#detached-producer-check).
