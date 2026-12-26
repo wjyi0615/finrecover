@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.1
+
+- `verify` says "Docker is not running or not reachable" when the engine does not answer,
+  instead of a generic tool failure.
+- A tool that cannot start is named, for example "cannot start restic".
+- `doctor` marks Docker as needed by `verify`, checks that the engine answers, and no longer
+  lists Docker Compose.
+- macOS is supported: `verify --file` restored a dump on an Apple Silicon Mac with OrbStack,
+  Homebrew's Restic 0.20 and `pg_restore` 19. The README shows the Homebrew setup.
+- The signed-receipt, enrollment and closed-allocation experiments are removed, with the
+  hidden `backup --sign-receipt`, `--capture-evidence` and `--check-profile` options. Their
+  code stays at the `v0.1.0` tag.
+- The demo now runs `backup`, then `restore --into` a new database.
+
 ## 0.1.0
 
 First release.

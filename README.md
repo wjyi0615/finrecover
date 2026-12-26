@@ -151,8 +151,19 @@ service, web UI or agent.
 | `backup`, `verify`, `restore` | Docker (`verify` only), Restic, PostgreSQL client tools |
 | `compare` | `psql` for a PostgreSQL side |
 
-Python 3.12 or later on Linux. `verify` uses the official `postgres` image that matches the
-dump's major version and downloads it if needed. `finrecover doctor` checks what is installed.
+Python 3.12 or later, on Linux or macOS. `verify` uses the official `postgres` image that
+matches the dump's major version and downloads it if needed. `finrecover doctor` checks what is
+installed and whether the Docker engine answers.
+
+On macOS with Homebrew, `pg_restore` comes with `libpq`, which Homebrew does not put on PATH:
+
+```sh
+brew install restic libpq
+export PATH="$(brew --prefix libpq)/bin:$PATH"   # add this line to ~/.zshrc
+```
+
+Any Docker engine with a local socket works, such as Docker Desktop or OrbStack. `verify --file`
+has been run on an Apple Silicon Mac with OrbStack; CI covers Linux.
 
 ## Also: compare two databases
 

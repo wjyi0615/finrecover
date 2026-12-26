@@ -142,8 +142,18 @@ FinRecover는 다른 도구나 단순한 스크립트가 restic에 저장한 덤
 | `backup`, `verify`, `restore` | Docker(`verify`만), Restic, PostgreSQL 클라이언트 도구 |
 | `compare` | PostgreSQL 쪽에 `psql` |
 
-Linux에서 Python 3.12 이상. `verify`는 덤프의 메이저 버전에 맞는 공식 `postgres` 이미지를 쓰고, 없으면
-내려받습니다. `finrecover doctor`로 설치 상태를 확인할 수 있습니다.
+Linux나 macOS에서 Python 3.12 이상. `verify`는 덤프의 메이저 버전에 맞는 공식 `postgres` 이미지를 쓰고,
+없으면 내려받습니다. `finrecover doctor`로 설치 상태와 Docker 엔진이 응답하는지 확인할 수 있습니다.
+
+macOS에서 Homebrew를 쓴다면 `pg_restore`는 `libpq`에 들어 있고, Homebrew가 PATH에 넣지 않습니다.
+
+```sh
+brew install restic libpq
+export PATH="$(brew --prefix libpq)/bin:$PATH"   # 이 줄을 ~/.zshrc에 추가하세요
+```
+
+Docker Desktop이나 OrbStack처럼 로컬 소켓을 쓰는 Docker 엔진이면 됩니다. `verify --file`은 Apple Silicon Mac의
+OrbStack에서 실행해 봤고, CI는 Linux를 다룹니다.
 
 ## 덤으로: 두 데이터베이스 비교
 

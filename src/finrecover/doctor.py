@@ -56,7 +56,7 @@ def inspect_environment() -> list[dict]:
             "name": "platform",
             "required": True,
             "status": "ok" if supported_platform else "error",
-            "detail": "Linux/macOS ARM64 or AMD64 required; macOS is a development environment.",
+            "detail": "Linux or macOS on ARM64 or AMD64 required.",
         },
     ]
     numeric = r"(\d{1,3}(?:\.\d{1,3}){0,2})(?=[\s,+-]|$)"
