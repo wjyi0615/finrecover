@@ -17,16 +17,16 @@ mkdir "$lock" 2>/dev/null || {
 trap 'rm -f "$lock/result"; rmdir "$lock"' EXIT
 trap 'exit 130' INT TERM HUP
 if [ -L "$report" ] || { [ -e "$report" ] && {
-    [ ! -f "$report" ] || ! grep -q '"demo": "finrecover-synthetic-v1"' "$report"
+    [ ! -f "$report" ] || ! grep -q '"demo": "finrecover-synthetic-v[12]"' "$report"
 }; }; then
     echo "Refusing to replace an unrelated file or link at $report." >&2
     exit 1
 fi
 
 # Invalidate any previous success before setup. Publish only complete files.
-printf '%s\n' '{"demo": "finrecover-synthetic-v1", "status": "incomplete", "production_authorized": false}' > "$lock/result"
+printf '%s\n' '{"demo": "finrecover-synthetic-v2", "status": "incomplete"}' > "$lock/result"
 mv "$lock/result" "$report"
-echo "FinRecover synthetic drill (disposable PostgreSQL 15 only)"
+echo "FinRecover synthetic drill: backup, later change, restore into a new database"
 export PATH="$PWD/.demo-bin:$PATH"
 run_demo() {
     if command -v docker >/dev/null 2>&1; then
@@ -39,7 +39,7 @@ run_demo() {
         if command -v brew >/dev/null 2>&1; then
             PATH="$(brew --prefix)/opt/postgresql@15/bin:$PATH"
         fi
-        for tool in uv initdb postgres psql pg_dump pg_restore restic ssh-keygen; do
+        for tool in uv initdb pg_ctl postgres psql createdb pg_dump pg_restore restic; do
             command -v "$tool" >/dev/null 2>&1 || {
                 echo "Missing $tool. Start Docker or follow the native setup in demo/README.md." >&2
                 return 1
@@ -52,7 +52,7 @@ run_demo() {
 if run_demo > "$lock/result" && grep -qx '  "status": "passed",' "$lock/result"; then
     mv "$lock/result" "$report"
     echo "Recovery drill completed."
-    echo "Evidence: $report"
+    echo "Report: $report"
 else
     if grep -qx '  "status": "failed",' "$lock/result"; then
         mv "$lock/result" "$report"

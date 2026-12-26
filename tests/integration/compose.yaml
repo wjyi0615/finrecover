@@ -14,114 +14,14 @@ services:
       retries: 30
   tests:
     image: finrecover-integration:local
-    volumes:
-      - handoff:/handoff
-      - public:/public
     build:
       context: ../..
       dockerfile: tests/integration/Dockerfile
     environment:
       FINRECOVER_INTEGRATION: "1"
-      FINRECOVER_TEST_HANDOFF: "1"
-      FINRECOVER_RESTORE_PROBE: "1"
       TEST_DATABASE_URL: postgresql://testuser:disposable-test-only@postgres:5432/testdb?sslmode=disable
     tmpfs:
       - /scratch:mode=1777,size=256m
     depends_on:
       postgres:
         condition: service_healthy
-  closed: &offline
-    profiles: ["qualification"]
-    image: finrecover-integration:local
-    network_mode: none
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    tmpfs:
-      - /tmp:mode=1777,size=512m
-    volumes:
-      - handoff:/handoff:ro
-      - registration:/etc/finrecover:ro
-      - authority:/var/lib/finrecover
-      - exchange:/run/finrecover-worker:ro
-    user: postgres:postgres
-    environment:
-      FINRECOVER_CLOSED_TRIAL: "1"
-      FINRECOVER_RESTORE_PROBE: "1"
-    command: ["/app/.venv/bin/pytest", "-q", "-p", "no:cacheprovider", "-m", "integration", "tests/design/test_allocation.py::test_offline_linux_handoff"]
-
-  enroll:
-    <<: *offline
-    user: "0:0"
-    volumes:
-      - public:/public:ro
-      - registration:/etc/finrecover
-    command: ["python", "-I", "tests/design/install_trial_policy.py"]
-
-  worker:
-    <<: *offline
-    user: frworker:frworker
-    volumes:
-      - registration:/etc/finrecover:ro
-      - authority:/var/lib/finrecover:ro
-      - exchange:/run/finrecover-worker
-    command: ["/app/.venv/bin/python", "tests/design/inspect_trial.py"]
-
-  drill: &drill
-    <<: *offline
-    volumes:
-      - handoff:/handoff:ro
-      - registration:/etc/finrecover:ro
-      - bridge:/bridge
-      - exchange:/run/finrecover-worker:ro
-    entrypoint: ["/app/.venv/bin/python", "/app/tests/design/enrolled_drill.py"]
-
-  drill-worker: &drill-worker
-    <<: *offline
-    user: frworker:frworker
-    volumes:
-      - registration:/etc/finrecover:ro
-      - bridge:/bridge:ro
-      - exchange:/run/finrecover-worker
-    entrypoint: ["/app/.venv/bin/python", "/app/tests/design/enrolled_drill.py"]
-
-  # One private allocation per fresh Compose project. No other service gets
-  # either socket mount, even when its numeric worker identity matches.
-  private-drill:
-    <<: *drill
-    volumes:
-      - handoff:/handoff:ro
-      - registration:/etc/finrecover:ro
-      - private_bridge:/bridge
-      - private_exchange:/run/finrecover-worker:ro
-
-  private-worker:
-    <<: *drill-worker
-    volumes:
-      - registration:/etc/finrecover:ro
-      - private_bridge:/bridge:ro
-      - private_exchange:/run/finrecover-worker
-
-  fence:
-    profiles: ["qualification"]
-    image: finrecover-integration:local
-    network_mode: none
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    tmpfs:
-      - /tmp:mode=1777,size=128m
-    volumes:
-      - trial:/trial
-    entrypoint: ["/app/.venv/bin/python", "/app/tests/design/fence_namespace.py"]
-
-volumes:
-  private_bridge: {}
-  private_exchange: {}
-  handoff: {}
-  trial: {}
-  public: {}
-  registration: {}
-  authority: {}
-  exchange: {}
-  bridge: {}

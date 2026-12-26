@@ -17,9 +17,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from finrecover.config import Config, ConfigError, Service
 from finrecover.fingerprint import capture
 from finrecover.history import History, HistoryError, open_history
-from finrecover.observations import MAX_RECEIPT_BYTES, PROFILE
 from finrecover.process import OperationError, ToolTimeout, run_tool
-from finrecover.profile import checked_dump
 
 
 def required_env(name: str) -> str:
@@ -195,21 +193,14 @@ def _dump(
     work: Path,
     timeout: float,
     lock_fd: int,
-    check_profile: bool,
-    capture_evidence: bool,
     fingerprint: bool,
-) -> tuple[dict, dict | None]:
+) -> dict:
     started = utc_now()
     archive = work / "database.dump"
     archive.touch(mode=0o600)
     command = ["pg_dump", "--format=custom", "--no-password", "--file=database.dump"]
-    observations = None
     recorded = None
-    if check_profile or capture_evidence:
-        observations = checked_dump(
-            command, pg_env, work, timeout, lock_fd, capture_evidence=capture_evidence
-        )
-    elif fingerprint:
+    if fingerprint:
         with capture(pg_env, work, timeout, lock_fd) as captured:
             if captured is not None:
                 snapshot, recorded = captured
@@ -237,39 +228,7 @@ def _dump(
         manifest |= {"format_version": 2, "fingerprint": recorded}
     with open(work / "manifest.json", "x", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
         json.dump(manifest, stream)
-    return manifest, observations
-
-
-def _evidence_bytes(manifest, observations, snapshot):
-    record = {
-        "service": manifest["service"],
-        "run_id": manifest["run_id"],
-        "archive_sha256": manifest["archive_sha256"],
-        "snapshot_id": snapshot,
-        "profile": PROFILE,
-        "source": observations["source"],
-        "expected": observations["expected"],
-    }
-    data = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
-    if len(data) > MAX_RECEIPT_BYTES:
-        raise OperationError("Unsigned observations exceed the 64 KiB receipt limit.")
-    return data
-
-
-def _publish_evidence(work, run_id, data, *, signed=False):
-    # Publish a complete private file without replacing any existing entry.
-    suffix = "receipt" if signed else "observations"
-    staged = work / "evidence.tmp"
-    with open(staged, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.link(staged, work.parent / f"{run_id}.{suffix}.json")
-    directory = os.open(work.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    return manifest
 
 
 def _upload(
@@ -421,12 +380,8 @@ def backup_service(
     state: Path,
     timeout: float,
     *,
-    check_profile: bool = False,
-    capture_evidence: bool = False,
-    sign_receipt: bool = False,
     fingerprint: bool = True,
 ) -> dict:
-    capture_evidence = capture_evidence or sign_receipt
     state = state.absolute()
     with open_history(state) as jobs, service_lock(state, service.name) as (directory, lock_fd):
         _reconcile(jobs, service.name, directory, lock_fd)
@@ -443,22 +398,9 @@ def backup_service(
                 jobs.start(service.name, job_id=run_id)
                 timer = time.monotonic()
                 try:
-                    manifest, observations = _dump(
-                        service.name,
-                        run_id,
-                        pg_env,
-                        work,
-                        timeout,
-                        lock_fd,
-                        check_profile,
-                        capture_evidence,
-                        fingerprint,
+                    manifest = _dump(
+                        service.name, run_id, pg_env, work, timeout, lock_fd, fingerprint
                     )
-                    if capture_evidence:
-                        if not observations:
-                            raise OperationError("Missing PostgreSQL observations.")
-                        # Check the exact size before upload. Full snapshot IDs have fixed width.
-                        _evidence_bytes(manifest, observations, "0" * 64)
                     # Change only the stage byte. A torn/truncated record cannot
                     # be mistaken for a shorter pre-upload record.
                     _write_record(lock_fd, b"U")
@@ -498,7 +440,7 @@ def backup_service(
                     archive_bytes=manifest["archive_bytes"],
                     archive_sha256=manifest["archive_sha256"],
                 )
-                if fingerprint and not (check_profile or capture_evidence):
+                if fingerprint:
                     result["fingerprint"] = "recorded" if recorded else "unavailable"
                     if not recorded:
                         result["message"] = (
@@ -506,40 +448,7 @@ def backup_service(
                             "compared with this backup. Check psql, server version 11 or newer, "
                             "a direct connection and the timeout."
                         )
-                if check_profile or capture_evidence:
-                    result["object_profile"] = PROFILE
-                    result["recovery_authorized"] = False
                 confirmed = True
-                if sign_receipt:
-                    # Only this live capture may enter issuance. Never load saved observations.
-                    from finrecover.issuance import _issue_live
-
-                    result["backup"] = "succeeded"
-                    try:
-                        message = _evidence_bytes(manifest, observations, identifier)
-                        bundle = _issue_live(config, work, message, timeout, lock_fd)
-                        _publish_evidence(work, run_id, bundle, signed=True)
-                    except (OperationError, OSError, KeyboardInterrupt) as exc:
-                        result["evidence"] = "unconfirmed"
-                        result["message"] = (
-                            "Backup succeeded. Treat it as backup-only. Check enrollment, "
-                            "repository readback and private publication before retrying."
-                        )
-                        if isinstance(exc, OperationError):
-                            result["message"] += " " + str(exc)
-                    else:
-                        result["evidence"] = "signed"
-                elif capture_evidence:
-                    try:
-                        _publish_evidence(
-                            work, run_id, _evidence_bytes(manifest, observations, identifier)
-                        )
-                    except (OSError, KeyboardInterrupt):
-                        raise OperationError(
-                            f"Backup {run_id} succeeded. Unsigned evidence publication "
-                            "is unconfirmed. Inspect private state before retrying."
-                        ) from None
-                    result["evidence"] = "unsigned"
                 return result
         except (OSError, KeyboardInterrupt):
             if confirmed:

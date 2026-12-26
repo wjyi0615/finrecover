@@ -1,7 +1,9 @@
 # ADR 0006 — One recovery path for Alpha
 
+> **Superseded.** This records a design experiment that was removed after 0.1.0. The product now restores only into targets the run creates ([ADR 0010](0010-disposable-verify.md), [ADR 0011](0011-restore-into-new-database.md), [ADR 0012](0012-verify-existing-backups.md)). The experiment's code and documents are at the [`v0.1.0` tag](https://github.com/wjyi0615/finrecover/tree/v0.1.0).
+
 Accepted for planning in Phase 5.0. ADR 0004 still governs admission.
-See the [acceptance contract](../requirements-v0.1.md#phase-5-acceptance).
+See the [acceptance contract](https://github.com/wjyi0615/finrecover/blob/v0.1.0/docs/requirements-v0.1.md#phase-5-acceptance).
 
 Start with one PostgreSQL 15 integer-table profile. A stock movement ledger
 can exercise multiple tables, negative values and deterministic key ordering

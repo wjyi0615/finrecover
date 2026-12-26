@@ -56,4 +56,4 @@ uses the fresh epoch as its job ID. A separate verification job references
 that restore. A unique constraint limits each epoch to one of each operation.
 Repeated restores use new epochs. Only the SHA-256 of the complete handoff
 reference is recorded. History cannot redeem the reference or extend a lease.
-See [transaction boundaries](../recovery.md#disposable-recovery-history).
+See [transaction boundaries](https://github.com/wjyi0615/finrecover/blob/v0.1.0/docs/recovery.md#disposable-recovery-history).

@@ -32,7 +32,7 @@ def test_launcher_rejects_targets_links_and_stale_success(tmp_path):
     report.symlink_to(tmp_path / "other")
     assert launch().returncode == 1 and report.is_symlink()
     report.unlink()
-    report.write_text(json.dumps(dict(demo="finrecover-synthetic-v1", status="passed")))
+    report.write_text(json.dumps(dict(demo="finrecover-synthetic-v2", status="passed")))
     failed = launch()
     assert failed.returncode == 1 and b"completed" not in failed.stdout
     assert json.loads(report.read_text())["status"] == "incomplete"

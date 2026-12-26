@@ -150,9 +150,6 @@ def execute_backup_command(
     state_dir: Path | None,
     timeout: float,
     as_json: bool,
-    check_profile: bool = False,
-    capture_evidence: bool = False,
-    sign_receipt: bool = False,
     fingerprint: bool = True,
     snapshot: str | None = None,
     into: str = "",
@@ -182,23 +179,14 @@ def execute_backup_command(
             )
         state = controller_state(state_dir)
         if command == "backup":
-            result = backup_service(
-                settings,
-                service,
-                state,
-                timeout,
-                check_profile=check_profile,
-                capture_evidence=capture_evidence,
-                sign_receipt=sign_receipt,
-                fingerprint=fingerprint,
-            )
+            result = backup_service(settings, service, state, timeout, fingerprint=fingerprint)
         elif command == "verify":
             result = verify_backup(settings, service, state, timeout, snapshot)
         elif command == "restore":
             result = restore_backup(settings, service, state, timeout, into, server, snapshot)
         else:
             result = list_snapshots(settings, service, state, timeout)
-        ok = not sign_receipt or result["evidence"] == "signed"
+        ok = True
         if command in ("verify", "restore"):
             ok = result["outcome"] in (VERIFIED, RESTORED)
         if as_json:
@@ -515,33 +503,6 @@ def show_external(result: dict) -> None:
 @app.command()
 def backup(
     service: str,
-    sign_receipt: Annotated[
-        bool,
-        typer.Option(
-            "--sign-receipt",
-            # Design experiment; kept working but out of the everyday help.
-            hidden=True,
-            help="Capture and sign with the enrolled producer. Blocks writes. No restore approval.",
-        ),
-    ] = False,
-    capture_evidence: Annotated[
-        bool,
-        typer.Option(
-            "--capture-evidence",
-            # Design experiment; kept working but out of the everyday help.
-            hidden=True,
-            help="Include profile checks and save private unsigned observations. Blocks writes.",
-        ),
-    ] = False,
-    check_profile: Annotated[
-        bool,
-        typer.Option(
-            "--check-profile",
-            # Design experiment; kept working but out of the everyday help.
-            hidden=True,
-            help="Check PG15 integer tables. Blocks writes. No restore approval.",
-        ),
-    ] = False,
     fingerprint: Annotated[
         bool,
         typer.Option(
@@ -566,9 +527,6 @@ def backup(
         state_dir,
         timeout,
         as_json,
-        check_profile,
-        capture_evidence,
-        sign_receipt,
         fingerprint,
     )
 
