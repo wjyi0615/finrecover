@@ -87,6 +87,15 @@ def sandbox(
     def run(command, stage, limit=60.0):
         return run_tool(command, env, work, limit, stage, lock_fd)
 
+    try:
+        run(["docker", "version", "--format", "{{.Server.Version}}"], "docker engine check")
+    except ToolTimeout:
+        raise
+    except OperationError:
+        raise OperationError(
+            "Docker is not running or not reachable. Start Docker Desktop or the Docker "
+            "service, then try again."
+        ) from None
     # Containers left behind by a killed run.
     _remove(run, label)
     inspect = ["docker", "image", "inspect", "--format", "{{.Id}}", image]

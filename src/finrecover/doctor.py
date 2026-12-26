@@ -68,12 +68,32 @@ def inspect_environment() -> list[dict]:
         [
             check_tool("restic", ("restic", "version"), rf"^restic {numeric}", True),
             check_tool("docker", ("docker", "--version"), rf"^Docker version {numeric}", False),
-            check_tool(
-                "docker-compose",
-                ("docker", "compose", "version"),
-                rf"^Docker Compose version v?{numeric}",
-                False,
-            ),
         ]
     )
+    checks.append(check_engine(checks[-1]["status"] == "ok"))
     return checks
+
+
+def check_engine(installed: bool) -> dict:
+    """Whether the Docker engine answers. verify needs it; the CLI alone is not enough."""
+    result = {"name": "docker-engine", "required": False}
+    if not installed:
+        return {**result, "status": "missing", "detail": "Install Docker to use verify."}
+    try:
+        completed = subprocess.run(
+            [shutil.which("docker"), "version", "--format", "{{.Server.Version}}"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        completed = None
+    match = completed and re.fullmatch(rb"(\d{1,3}(?:\.\d{1,3}){0,2})\S*\s*", completed.stdout)
+    if completed is None or completed.returncode != 0 or not match:
+        return {
+            **result,
+            "status": "not running",
+            "detail": "Start Docker Desktop or the Docker service; verify needs it.",
+        }
+    return {**result, "status": "ok", "version": match[1].decode()}
