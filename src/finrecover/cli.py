@@ -390,7 +390,26 @@ def restore(
 
 @app.command()
 def verify(
-    service: str,
+    service: Annotated[
+        str | None,
+        typer.Argument(help="Service in finrecover.yaml. Omit when using --file."),
+    ] = None,
+    file: Annotated[
+        str | None,
+        typer.Option(
+            "--file",
+            help="Verify a pg_dump file that another tool stored with Restic: its absolute "
+            "path inside the snapshot, e.g. /shop.dump for `restic backup --stdin "
+            "--stdin-filename shop.dump`. Uses RESTIC_REPOSITORY and RESTIC_PASSWORD* "
+            "like restic itself; no configuration file is needed.",
+        ),
+    ] = None,
+    host: Annotated[
+        str | None, typer.Option(help="With --file: only snapshots from this host.")
+    ] = None,
+    tag: Annotated[
+        str | None, typer.Option(help="With --file: only snapshots with this tag.")
+    ] = None,
     snapshot: Annotated[
         str | None, typer.Option(help="Snapshot ID or unique prefix. Default: the newest.")
     ] = None,
@@ -406,11 +425,91 @@ def verify(
     """Restore a backup into a disposable local container and compare it with the original.
 
     Never connects to the source database or any existing server. Requires Docker.
-    May download the official postgres image.
+    May download the official postgres image. With --file, Restic is used read-only.
     """
+    if file is not None:
+        if service is not None:
+            report("verify", False, ["Give either SERVICE or --file, not both."], as_json)
+            raise typer.Exit(2)
+        execute_external(file, snapshot, host, tag, state_dir, timeout, as_json)
+        return
+    if service is None or host is not None or tag is not None:
+        message = "Give a SERVICE, or --file for a backup made by another tool."
+        if service is not None:
+            message = "--host and --tag apply only with --file."
+        report("verify", False, [message], as_json)
+        raise typer.Exit(2)
     execute_backup_command(
         "verify", service, config, state_dir, timeout, as_json, snapshot=snapshot
     )
+
+
+def execute_external(file, snapshot, host, tag, state_dir, timeout, as_json) -> None:
+    import math
+    import signal
+
+    from finrecover.external import RESTORABLE, verify_external
+    from finrecover.process import OperationError
+
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        if not math.isfinite(timeout):
+            raise ConfigError(["Timeout must be a finite number of seconds."])
+        result = verify_external(file, controller_state(state_dir), timeout, snapshot, host, tag)
+        ok = result["outcome"] == RESTORABLE
+        if as_json:
+            typer.echo(json.dumps({"command": "verify", "ok": ok, "result": result}))
+        else:
+            show_external(result)
+        if not ok:
+            raise typer.Exit(3 if result["outcome"] == "UNSUPPORTED" else 1)
+    except ConfigError as exc:
+        report("verify", False, exc.messages, as_json)
+        raise typer.Exit(2) from None
+    except OperationError as exc:
+        report("verify", False, [str(exc)], as_json)
+        raise typer.Exit(1) from None
+    except OSError:
+        report(
+            "verify",
+            False,
+            ["Local I/O failed; check private state permissions and free disk space."],
+            as_json,
+        )
+        raise typer.Exit(1) from None
+    except KeyboardInterrupt:
+        report("verify", False, ["Operation interrupted; verify is unconfirmed."], as_json)
+        raise typer.Exit(1) from None
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def show_external(result: dict) -> None:
+    def step(name: str, status: str, detail: str = "") -> None:
+        typer.echo(f"{name:<24} {status:<6} {detail}".rstrip())
+
+    outcome = result["outcome"]
+    typer.echo(f"{result['file']}  {result['snapshot_id'][:12]}  {result['snapshot_time']}\n")
+    step("Read from Restic", "PASS", f"{result['format']} dump")
+    if "restore_seconds" in result:
+        major, seconds = result["postgres_major"], result["restore_seconds"]
+        step("Restore in container", "PASS", f"PostgreSQL {major}, {seconds:.1f}s")
+        if outcome == "RESTORABLE":
+            detail = f"{result['tables']} tables, {result['rows']:,} rows"
+            step("Compare with dump", "PASS", detail)
+        else:
+            step("Compare with dump", "FAIL")
+    elif "postgres_major" not in result:
+        step("Read dump", "FAIL")
+    else:
+        step("Restore in container", "FAIL" if outcome == "FAILED" else "SKIP")
+    for difference in result["differences"]:
+        typer.echo(f"  - {difference}")
+    typer.echo(f"\n{outcome}")
+    typer.echo(result["message"])
 
 
 @app.command()

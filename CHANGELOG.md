@@ -2,6 +2,11 @@
 
 ## 0.1.0
 
+- `verify --file PATH` checks a pg_dump file that another tool or script stored with Restic:
+  custom, tar or plain SQL, gzipped or not, from any Restic backend, read-only. Each table is
+  compared with the rows in the dump; the outcome is `RESTORABLE`
+  ([ADR 0012](docs/decisions/0012-verify-existing-backups.md)).
+
 - Phase 0 development scaffold: CLI help/version, packaging, checks and CI.
 - English/Korean documentation, architecture, roadmap and security/contribution policies.
 

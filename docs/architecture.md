@@ -6,7 +6,8 @@ Phase 4.4 reconciles interrupted backups under the service lock.
 `fingerprint.py` records table contents at backup time. `sandbox.py` owns the disposable
 container and `recheck.py` runs `verify` ([ADR 0010](decisions/0010-disposable-verify.md)).
 `restore.py` creates a new database on a server ([ADR 0011](decisions/0011-restore-into-new-database.md)).
-`compare.py` and `canonical.py` compare two databases.
+`compare.py` and `canonical.py` compare two databases. `external.py` verifies dumps that
+another tool stored in Restic ([ADR 0012](decisions/0012-verify-existing-backups.md)).
 
 FinRecover orchestrates established tools. PostgreSQL owns consistent logical
 export/import, Restic owns encrypted snapshot storage, and SQLite owns local
