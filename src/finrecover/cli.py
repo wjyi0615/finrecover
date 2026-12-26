@@ -519,6 +519,8 @@ def backup(
         bool,
         typer.Option(
             "--sign-receipt",
+            # Design experiment; kept working but out of the everyday help.
+            hidden=True,
             help="Capture and sign with the enrolled producer. Blocks writes. No restore approval.",
         ),
     ] = False,
@@ -526,6 +528,8 @@ def backup(
         bool,
         typer.Option(
             "--capture-evidence",
+            # Design experiment; kept working but out of the everyday help.
+            hidden=True,
             help="Include profile checks and save private unsigned observations. Blocks writes.",
         ),
     ] = False,
@@ -533,6 +537,8 @@ def backup(
         bool,
         typer.Option(
             "--check-profile",
+            # Design experiment; kept working but out of the everyday help.
+            hidden=True,
             help="Check PG15 integer tables. Blocks writes. No restore approval.",
         ),
     ] = False,
