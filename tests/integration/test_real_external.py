@@ -1,4 +1,4 @@
-"""verify --file against dumps that another tool stored with Restic."""
+"""verify --file and --local against dumps that another tool made."""
 
 import gzip
 import os
@@ -88,3 +88,23 @@ def test_insert_dump_is_not_judged(source, options):
     stdin_backup(env, setup_[0], execute(["pg_dump", *options], env, setup_[0]), "rows.dump")
     report = verify_file(setup_, env, "/rows.dump", 3)
     assert report["result"]["outcome"] == "UNSUPPORTED"
+
+
+@pytest.mark.parametrize("options", [["-Fc"], ["-Ft"], []])
+def test_local_dump_restores_without_restic(source, options):
+    env, setup_ = source
+    root, _, cli, _ = setup_
+    dump = root / "local.dump"
+    dump.write_bytes(execute(["pg_dump", *options], env, root))
+    before = dump.read_bytes()
+    bare = {k: v for k, v in env.items() if not k.startswith(("PG", "RESTIC_"))}
+    args = [*cli, "verify", "--local", dump.name, "--state-dir", str(root / "state")]
+    report = safe_result(execute([*args, "--json"], bare, root, timeout=300), env)
+    result = report["result"]
+    assert report["ok"] and result["outcome"] == "RESTORABLE"
+    assert (result["tables"], result["rows"]) == (8, 5510)
+    assert "snapshot_id" not in result and dump.read_bytes() == before
+    # A cron job that writes the dump again must see the damage.
+    dump.write_bytes(before[: len(before) * 2 // 3])
+    report = safe_result(execute([*args, "--json"], bare, root, expected=1, timeout=300), env)
+    assert report["result"]["outcome"] == "FAILED"

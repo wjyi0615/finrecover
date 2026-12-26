@@ -1,5 +1,8 @@
 import gzip
+import io
 import json
+import os
+import tarfile
 
 import pytest
 from typer.testing import CliRunner
@@ -13,8 +16,10 @@ from finrecover.external import (
     DamagedDump,
     RowCounter,
     UncountableDump,
+    check_tar,
     choose_snapshot,
     compare_counts,
+    copy_local,
     decompress,
     detect_format,
     plain_contents,
@@ -168,6 +173,24 @@ def test_gzip_is_unpacked_and_formats_detected(tmp_path):
         detect_format(other)
 
 
+def test_tar_cut_anywhere_is_damaged(tmp_path):
+    whole = io.BytesIO()
+    with tarfile.open(fileobj=whole, mode="w") as archive:
+        for name, size in (("toc.dat", 700), ("1.dat", 512), ("restore.sql", 100)):
+            info = tarfile.TarInfo(name)
+            info.size = size
+            archive.addfile(info, io.BytesIO(b"x" * size))
+    data = whole.getvalue()
+    dump = tmp_path / "d.tar"
+    dump.write_bytes(data)
+    check_tar(dump)
+    # Inside data, between members, inside a header, and just before the empty blocks.
+    for length in (600, 1536, 1700, 2560, 3000, 3584):
+        dump.write_bytes(data[:length])
+        with pytest.raises(DamagedDump):
+            check_tar(dump)
+
+
 def test_count_differences():
     expected = {("public", "a"): 3, ("public", "b"): 1}
     observed = [["public", "a", 3, "h"], ["public", "c", 9, "h"]]
@@ -200,9 +223,52 @@ def test_restic_settings_come_from_restic_variables(monkeypatch, tmp_path):
         ["verify", "shop", "--file", "/shop.dump"],
         ["verify", "shop", "--host", "db1"],
         ["verify", "--file", "relative.dump"],
+        ["verify", "shop", "--local", "shop.dump"],
+        ["verify", "--local", "shop.dump", "--file", "/shop.dump"],
+        ["verify", "--local", "shop.dump", "--snapshot", "aaaaaaaa"],
+        ["verify", "--local", "/"],
     ],
 )
 def test_verify_argument_combinations_are_rejected(args, tmp_path):
     result = CliRunner().invoke(cli.app, [*args, "--json", "--state-dir", str(tmp_path)])
     assert result.exit_code == 2
     assert json.loads(result.output)["ok"] is False
+
+
+def test_local_file_is_copied_and_never_changed(tmp_path):
+    source, work = tmp_path / "shop.sql.gz", tmp_path / "work"
+    work.mkdir()
+    source.write_bytes(gzip.compress(PLAIN_DUMP.encode()))
+    source.chmod(0o400)
+    before = source.read_bytes()
+    copy, modified = copy_local(source, work)
+    assert modified.startswith("20")
+    assert copy.stat().st_mode & 0o777 == 0o600
+    assert detect_format(decompress(copy)) == PLAIN
+    assert source.read_bytes() == before
+
+
+def test_unusable_local_files_are_reported(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    (tmp_path / "empty").touch()
+    os.mkfifo(tmp_path / "pipe")
+    for name in ("absent", "empty"):
+        with pytest.raises(OperationError):
+            copy_local(tmp_path / name, work)
+    for name in ("work", "pipe"):
+        with pytest.raises(ConfigError):
+            copy_local(tmp_path / name, work)
+
+
+def test_damaged_gzip_fails_without_restic_or_docker(tmp_path, monkeypatch):
+    monkeypatch.delenv("RESTIC_REPOSITORY", raising=False)
+    source = tmp_path / "shop.sql.gz"
+    packed = gzip.compress(PLAIN_DUMP.encode())
+    source.write_bytes(packed[: len(packed) // 2])
+    args = ["verify", "--local", str(source), "--state-dir", str(tmp_path / "state")]
+    result = CliRunner().invoke(cli.app, [*args, "--json"])
+    assert result.exit_code == 1
+    assert json.loads(result.output)["result"]["outcome"] == "FAILED"
+    result = CliRunner().invoke(cli.app, args)
+    assert result.exit_code == 1 and "Read local file" in result.output

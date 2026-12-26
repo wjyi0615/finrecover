@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "finrecover"
 version = "0.1.1"
-description = "Prove that PostgreSQL backups in Restic actually restore, including dumps made by other tools. One CLI, a throwaway container, no server."
+description = "Prove that PostgreSQL backups actually restore: pg_dump files on disk or in Restic. One CLI, a throwaway container, no server."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
