@@ -272,3 +272,13 @@ def test_damaged_gzip_fails_without_restic_or_docker(tmp_path, monkeypatch):
     assert json.loads(result.output)["result"]["outcome"] == "FAILED"
     result = CliRunner().invoke(cli.app, args)
     assert result.exit_code == 1 and "Read local file" in result.output
+
+
+def test_dump_without_table_data_is_not_judged(tmp_path):
+    source = tmp_path / "schema.sql"
+    head, _, tail = PLAIN_DUMP.partition("COPY")
+    source.write_text(head + tail.partition("\\.\n")[2])
+    args = ["verify", "--local", str(source), "--state-dir", str(tmp_path / "state"), "--json"]
+    result = CliRunner().invoke(cli.app, args)
+    assert result.exit_code == 3
+    assert json.loads(result.output)["result"]["outcome"] == "UNSUPPORTED"

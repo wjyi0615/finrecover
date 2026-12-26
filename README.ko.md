@@ -4,13 +4,28 @@
 [![CI](https://github.com/wjyi0615/finrecover/actions/workflows/ci.yml/badge.svg)](https://github.com/wjyi0615/finrecover/actions/workflows/ci.yml)
 [![License](https://img.shields.io/pypi/l/finrecover)](LICENSE)
 
-**PostgreSQL 백업, 정말 복구될까?**
+**이미 가지고 있는 PostgreSQL 백업을 검사합니다.**
 
-FinRecover는 디스크나 restic 저장소에 있는 `pg_dump` 파일을 일회용 컨테이너에 복구하고, 모든 테이블을
-확인한 뒤 컨테이너를 지웁니다. 이미 만들고 있는 백업을 그대로 검증합니다. 띄워 둘 서버 없이 명령
+복구가 오류 없이 끝나도 데이터 절반이 사라져 있을 수 있습니다.
+
+FinRecover는 디스크나 restic 저장소에 있는 `pg_dump` 파일을 일회용 컨테이너에 복구하고, 잘린 곳이
+없는지 확인한 뒤 컨테이너를 지웁니다. 지금 쓰는 백업 작업은 바꾸지 않아도 됩니다. 띄워 둘 서버 없이 명령
 하나로 동작하므로, cron이나 CI에서 백업 작업 바로 옆에 붙일 수 있습니다.
 
 [English](README.md) · [변경 기록](CHANGELOG.md) · [로드맵](ROADMAP.md)
+
+| 망가진 백업 | `psql` / `pg_restore` | FinRecover |
+| --- | --- | --- |
+| 테이블 중간에서 잘린 SQL | 성공, 20,000행 중 9,999행 | `FAILED` |
+| 테이블 사이에서 잘린 SQL | 성공, 테이블 두 개가 비어 있음 | `FAILED` |
+| 잘린 tar | 끝나지 않음 | `FAILED` |
+| 잘린 custom 아카이브 | 오류 | `FAILED` |
+| 파일에서 행 하나가 지워짐 | 성공 | 못 잡음 |
+
+[13가지 전체 결과, 못 잡는 경우, 직접 해 보는 방법](docs/broken-backups.md)
+
+백업을 만들고 예약하는 일까지 맡길 도구를 찾는다면 [Databasus](https://github.com/databasus/databasus)가 있습니다.
+FinRecover는 이미 있는 백업을 검사합니다.
 
 ## 빠른 시작
 
@@ -103,9 +118,10 @@ jobs:
 
 `RESTORABLE`은 PostgreSQL이 덤프 전체를 오류 없이 복구했고, 각 테이블의 행 수가 덤프의 `COPY` 데이터와
 같다는 뜻입니다. 잘린 덤프는 실패합니다. 행의 내용을 하나씩 비교하지는 않습니다.
+테이블 데이터가 없는 덤프는 `UNSUPPORTED`입니다.
 
 덤프를 받을 때 원본 DB와 같았는지는 알 수 없습니다. 엉뚱한 DB에서 받았거나 스키마 하나를 조용히
-빠뜨린 덤프도 복구는 됩니다. 이것까지 잡으려면 FinRecover로 백업하세요. 덤프와 같은 DB 스냅샷에서
+빠뜨린 덤프도 복구는 됩니다. 더 엄격하게 확인하려면 FinRecover로 백업하세요. 덤프와 같은 DB 스냅샷에서
 테이블별 행 수와 내용을 기록하고, `verify`가 복구된 데이터를 그 기록과 비교합니다.
 
 ```sh
