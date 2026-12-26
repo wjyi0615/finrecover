@@ -12,6 +12,7 @@ from finrecover.external import (
     TAR,
     DamagedDump,
     RowCounter,
+    UncountableDump,
     choose_snapshot,
     compare_counts,
     decompress,
@@ -37,6 +38,16 @@ def test_newest_snapshot_that_holds_the_file_is_chosen():
     assert choose_snapshot(SNAPSHOTS, "bbbbbbbb", "/anything")["snapshot_id"] == B
     with pytest.raises(ConfigError):
         choose_snapshot(SNAPSHOTS, "latest", "/shop.dump")
+
+
+def test_newest_snapshot_is_chosen_across_time_zones():
+    seoul = {"id": A, "time": "2026-12-26T10:00:00.123456789+09:00", "paths": ["/shop.dump"]}
+    later = {"id": B, "time": "2026-12-26T02:00:00Z", "paths": ["/shop.dump"]}
+    for records in ([seoul, later], [later, seoul]):
+        assert choose_snapshot(records, None, "/shop.dump")["snapshot_id"] == B
+    for bad in ("yesterday", "2026-12-26T02:00:00"):
+        with pytest.raises(OperationError):
+            choose_snapshot([seoul, {**later, "time": bad}], None, "/shop.dump")
 
 
 @pytest.mark.parametrize(
@@ -83,6 +94,9 @@ COPY public.orders (id) FROM stdin;
 \\.
 GRANT SELECT ON TABLE public.orders TO reader, "Report Team";
 ALTER DEFAULT PRIVILEGES FOR ROLE app IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC;
+--
+-- PostgreSQL database dump complete
+--
 """
 
 
@@ -95,6 +109,40 @@ def test_plain_dump_contents(tmp_path):
         assert found["extensions"] == {"pgcrypto"}
         assert found["roles"] == ["Report Team", "app", "producer", "reader"]
         assert found["counts"] == {("public", "orders"): 2}
+
+
+def test_plain_dump_cut_between_statements_is_damaged(tmp_path):
+    dump = tmp_path / "d.sql"
+    dump.write_text(PLAIN_DUMP.partition("GRANT")[0])
+    with pytest.raises(DamagedDump), plain_contents(dump):
+        pass
+
+
+DATA = "-- Data for Name: orders; Type: TABLE DATA; Schema: public; Owner: producer\n"
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "INSERT INTO public.orders VALUES (1);",
+        "INSERT INTO public.orders (id) VALUES\n\t(1),\n\t(2);",
+        "COPY public.orders (id) FROM stdin;\r",
+    ],
+)
+def test_rows_that_cannot_be_counted_are_not_judged(statement):
+    counter = RowCounter()
+    counter.feed(f"{DATA}\n{statement}\n".encode())
+    with pytest.raises(UncountableDump):
+        counter.finish()
+
+
+def test_insert_in_a_function_body_is_not_table_data():
+    function = "-- Name: f(); Type: FUNCTION; Schema: public; Owner: producer\n"
+    body = "INSERT INTO public.orders VALUES (1);\n"
+    counter = RowCounter()
+    rows = "COPY public.orders (id) FROM stdin;\n1\n\\.\n"
+    counter.feed(f"{function}{body}{DATA}\n{rows}{function}{body}".encode())
+    assert counter.finish() == {("public", "orders"): 1}
 
 
 def test_plain_dump_that_switches_database_is_refused(tmp_path):

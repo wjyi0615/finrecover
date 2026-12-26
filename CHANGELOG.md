@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `verify --file` no longer reports `RESTORABLE` for a plain SQL dump that was cut off between
+  statements. A dump without pg_dump's closing line is `FAILED`.
+- `verify --file` no longer reports `RESTORABLE` without comparing any rows when the dump was
+  made with `--inserts`, `--column-inserts` or `--rows-per-insert`. The outcome is `UNSUPPORTED`.
+- `verify --file` picks the newest snapshot by instant. It compared the time text, so hosts in
+  different time zones could make it check an older backup.
+- The README and the result message say that row counts are compared, not row contents.
+
 ## 0.1.1
 
 - `verify` says "Docker is not running or not reachable" when the engine does not answer,

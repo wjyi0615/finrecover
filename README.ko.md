@@ -32,7 +32,7 @@ Restore in container     PASS   PostgreSQL 16, 0.1s
 Compare with dump        PASS   4 tables, 3,717 rows
 
 RESTORABLE
-Every table holds the rows in the dump. FinRecover did not see the source database,
+Every table holds as many rows as the dump. FinRecover did not see the source database,
 so changes made before the dump cannot be detected.
 ```
 
@@ -43,6 +43,7 @@ so changes made before the dump cannot be detected.
 - 그 파일이 들어 있는 가장 최근 스냅샷을 씁니다. `--host`, `--tag`, `--snapshot`으로 좁힐 수 있습니다.
 - custom(`-Fc`), tar(`-Ft`) 아카이브와 plain SQL 덤프를 지원하고, gzip으로 압축돼 있어도 됩니다.
   directory 형식 덤프와 `pg_dumpall` 결과는 지원하지 않습니다.
+  `--inserts`로 만든 덤프는 `UNSUPPORTED`로 표시합니다. FinRecover는 `COPY` 데이터의 행 수를 세기 때문입니다.
 - restic은 `--no-lock`으로 읽기 명령만 실행합니다. 읽기 전용이나 append-only 자격증명으로도 동작하고,
   restic이 지원하는 모든 저장소를 쓸 수 있습니다.
 - 설정 파일과 DB 접속 정보가 필요 없습니다. FinRecover는 원본 DB에 접속하지 않습니다.
@@ -89,8 +90,8 @@ jobs:
 
 ## `RESTORABLE`이 증명하는 것과 못 하는 것
 
-`RESTORABLE`은 덤프가 빠짐없이 읽힌다는 뜻입니다. PostgreSQL이 모든 문장을 받아들였고, 각 테이블에
-덤프에 들어 있던 행이 정확히 들어 있습니다. 잘리거나 깨진 덤프는 실패합니다.
+`RESTORABLE`은 PostgreSQL이 덤프 전체를 오류 없이 복구했고, 각 테이블의 행 수가 덤프의 `COPY` 데이터와
+같다는 뜻입니다. 잘린 덤프는 실패합니다. 행의 내용을 하나씩 비교하지는 않습니다.
 
 덤프를 받을 때 원본 DB와 같았는지는 알 수 없습니다. 엉뚱한 DB에서 받았거나 스키마 하나를 조용히
 빠뜨린 덤프도 복구는 됩니다. 이것까지 잡으려면 FinRecover로 백업하세요. 덤프와 같은 DB 스냅샷에서

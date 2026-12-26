@@ -70,3 +70,21 @@ def test_truncated_dump_fails_and_missing_file_is_reported(source):
     assert report["result"]["outcome"] == "FAILED"
     missing = verify_file(setup_, env, "/absent.dump", 1)
     assert not missing["ok"]
+
+
+def test_plain_dump_cut_between_tables_fails(source):
+    env, setup_ = source
+    dump = execute(["pg_dump"], env, setup_[0])
+    # Everything before the last table's data still restores without an error.
+    cut = dump[: dump.rindex(b"\nCOPY ") + 1]
+    stdin_backup(env, setup_[0], cut, "cut.sql")
+    report = verify_file(setup_, env, "/cut.sql", 1)
+    assert report["result"]["outcome"] == "FAILED"
+
+
+@pytest.mark.parametrize("options", [["--inserts"], ["--rows-per-insert=100", "-Fc"]])
+def test_insert_dump_is_not_judged(source, options):
+    env, setup_ = source
+    stdin_backup(env, setup_[0], execute(["pg_dump", *options], env, setup_[0]), "rows.dump")
+    report = verify_file(setup_, env, "/rows.dump", 3)
+    assert report["result"]["outcome"] == "UNSUPPORTED"

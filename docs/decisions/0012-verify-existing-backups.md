@@ -22,13 +22,17 @@ configuration file:
   `SSH_AUTH_SOCK`, `HOME`). Only Restic receives them. Any backend Restic supports works.
 - Restic runs only `snapshots` and `dump`, with `--no-lock` and `--no-cache`, so it never
   writes to the repository and works with read-only or append-only credentials.
-- Without `--snapshot`, the newest snapshot whose paths contain the file is used.
+- Without `--snapshot`, the newest snapshot whose paths contain the file is used. Times are
+  compared as instants, because each host records its own UTC offset.
 - Custom and tar archives restore with `pg_restore --no-owner --no-privileges`. Plain SQL
   restores with `psql --single-transaction`; roles that it names are first created as empty
   `NOLOGIN` roles inside the disposable container. gzip is unpacked first. Directory-format
   dumps and anything that switches databases (`pg_dumpall`, `--create`) are refused.
 - The target is the same disposable container as `verify` (ADR 0010).
 - Each table's row count after restore is compared with the rows in the dump's COPY data.
+  A dump that stores rows as INSERT statements cannot be counted and is `UNSUPPORTED`.
+  A plain dump without pg_dump's closing line is `FAILED`: cut between statements, it would
+  otherwise restore without an error.
   The outcome is `RESTORABLE`, distinct from `VERIFIED`, because FinRecover never saw the
   source database.
 

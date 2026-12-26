@@ -15,6 +15,7 @@ import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -33,10 +34,17 @@ class DamagedDump(OperationError):
     """The dump is unreadable past its header: the backup itself is bad."""
 
 
+class UncountableDump(OperationError):
+    """The dump holds table data in a form whose rows FinRecover cannot count."""
+
+
 # The operator's own Restic setup, for any backend Restic supports. Only Restic
 # reads these; they never reach PostgreSQL, Docker or the output.
 PASS_PREFIXES = ("RESTIC_", "AWS_", "B2_", "AZURE_", "GOOGLE_", "OS_", "ST_", "RCLONE_")
 PASS_NAMES = ("SSH_AUTH_SOCK",)
+# pg_dump writes these comments before each object and at the very end.
+SECTION = re.compile(rb"-- (Data for )?Name: .*; Type: ([A-Z ]+); Schema: ")
+PLAIN_END = b"-- PostgreSQL database dump complete"
 COPY_HEADER = re.compile(rb"COPY (.+?)(?: \(.*\))? FROM stdin;")
 IDENT = r'(?:[A-Za-z_][A-Za-z0-9_$]*|"(?:[^"]|"")+")'
 QUALIFIED = re.compile(rf"({IDENT})\.({IDENT})")
@@ -77,6 +85,17 @@ def contains(item: dict, path: str) -> bool:
     )
 
 
+def snapshot_instant(item: dict) -> datetime:
+    """Restic keeps each host's own UTC offset, so the text does not sort by time."""
+    try:
+        instant = datetime.fromisoformat(item["time"])
+    except ValueError:
+        instant = None
+    if instant is None or instant.tzinfo is None:
+        raise OperationError("Restic returned a snapshot time FinRecover cannot read.")
+    return instant
+
+
 def choose_snapshot(records, requested: str | None, path: str) -> dict:
     if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
         raise OperationError("Restic returned an unexpected snapshot list.")
@@ -97,7 +116,7 @@ def choose_snapshot(records, requested: str | None, path: str) -> dict:
             raise OperationError("Ambiguous snapshot ID. Use more characters.")
     if not snapshots:
         raise OperationError("No snapshot in the repository contains that file.")
-    chosen = max(snapshots, key=lambda item: item["time"])
+    chosen = max(snapshots, key=snapshot_instant)
     return {"snapshot_id": chosen["id"], "snapshot_time": chosen["time"]}
 
 
@@ -187,6 +206,8 @@ class RowCounter:
         self.counts: dict[tuple[str, str], int] = {}
         self.table: tuple[str, str] | None = None
         self.tail = b""
+        self.in_data = False
+        self.uncountable = False
 
     def feed(self, chunk: bytes) -> None:
         lines = (self.tail + chunk).split(b"\n")
@@ -207,6 +228,11 @@ class RowCounter:
             if self.table in self.counts:
                 raise OperationError("The dump contains duplicate table data.")
             self.counts[self.table] = 0
+        elif section := SECTION.match(line):
+            self.in_data = section.group(2) == b"TABLE DATA"
+        elif self.in_data and line.startswith((b"INSERT INTO ", b"COPY ")):
+            # Outside a data section these can be lines of a function body.
+            self.uncountable = True
 
     def finish(self) -> dict[tuple[str, str], int]:
         if self.tail:
@@ -214,6 +240,12 @@ class RowCounter:
             self.tail = b""
         if self.table is not None:
             raise DamagedDump("The dump ends inside table data; it is truncated.")
+        if self.uncountable:
+            raise UncountableDump(
+                "The dump stores rows as INSERT statements or in another form FinRecover cannot "
+                "count, so it was not judged. Make it without --inserts, --column-inserts and "
+                "--rows-per-insert."
+            )
         return self.counts
 
 
@@ -234,6 +266,7 @@ def plain_contents(path: Path) -> Iterator[dict]:
     counter = RowCounter()
     versions, extensions, roles = [], set(), set()
     found = {"policies": False, "encoding": "UTF8"}
+    complete = False
     with open(path, "rb") as stream:
         for raw in stream:
             line = raw.rstrip(b"\n")
@@ -241,6 +274,8 @@ def plain_contents(path: Path) -> Iterator[dict]:
                 counter.line(line)
                 continue
             counter.line(line)
+            if line.rstrip() == PLAIN_END:
+                complete = True
             text = line.decode("utf-8", "replace")
             if text.startswith("\\connect"):
                 raise ConfigError(
@@ -258,13 +293,17 @@ def plain_contents(path: Path) -> Iterator[dict]:
                 roles.update(unquote(name) for name in _role_names(text))
     if len(versions) != 2:
         raise OperationError("Cannot read the PostgreSQL version of this dump.")
+    if not complete and counter.table is None:
+        # Cut between statements, the rest still restores without an error.
+        raise DamagedDump("The dump ends before pg_dump's closing line; it is truncated.")
+    counts = counter.finish()
     yield {
         "major": max(versions),
         "encoding": found["encoding"],
         "extensions": extensions,
         "policies": found["policies"],
         "roles": sorted(roles - BUILTIN_ROLES),
-        "counts": counter.finish(),
+        "counts": counts,
     }
 
 
@@ -369,6 +408,8 @@ def verify_external(
                 return _restore(directory, work, dump, kind, contents, timeout, lock_fd, result)
         except DamagedDump as exc:
             return {**result, "outcome": FAILED, "message": str(exc)}
+        except UncountableDump as exc:
+            return {**result, "outcome": UNSUPPORTED, "message": str(exc)}
 
 
 def _restore(directory, work, dump, kind, contents, timeout, lock_fd, result) -> dict:
@@ -461,7 +502,7 @@ def _restore(directory, work, dump, kind, contents, timeout, lock_fd, result) ->
         "tables": len(contents["counts"]),
         "rows": sum(contents["counts"].values()),
         "message": (
-            "Every table holds the rows in the dump. FinRecover did not see the source "
+            "Every table holds as many rows as the dump. FinRecover did not see the source "
             "database, so changes made before the dump cannot be detected."
         ),
     }
