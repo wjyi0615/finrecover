@@ -129,7 +129,7 @@ def doctor(
         typer.echo(json.dumps({"command": "doctor", "ok": ready, "checks": checks}))
     else:
         for check in checks:
-            requirement = "required" if check["required"] else "optional"
+            requirement = "required" if check["required"] else "for verify"
             detail = check.get("version", check.get("detail", ""))
             typer.echo(f"{check['name']} ({requirement}): {check['status']} — {detail}")
         typer.echo(

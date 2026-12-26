@@ -183,7 +183,7 @@ def test_doctor_empty_path_is_actionable(monkeypatch):
         "psql",
         "restic",
         "docker",
-        "docker-compose",
+        "docker-engine",
     }
 
 

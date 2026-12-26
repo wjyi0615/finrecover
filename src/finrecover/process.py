@@ -44,8 +44,10 @@ def run_tool(
             pass_fds=() if lock_fd is None else (lock_fd,),
         )
     except OSError:
+        # The program name is fixed by FinRecover, never user input, so it is safe to show.
+        name = Path(command[0]).name
         raise OperationError(
-            f"{stage}: cannot start tool; check installation and permissions."
+            f"{stage}: cannot start {name}. Install it and make sure it is on PATH."
         ) from None
     output = bytearray()
     total = 0

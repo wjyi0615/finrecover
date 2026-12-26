@@ -66,14 +66,22 @@ def test_complete_readiness_and_optional_tools(monkeypatch):
     }
     monkeypatch.setattr(doctor.shutil, "which", lambda name: name)
 
+    engine = {"answer": b"28.0.1\n"}
+
     def run(args, **kwargs):
-        output = b"Docker Compose version v2.34.0\n" if args[1] == "compose" else outputs[args[0]]
-        return subprocess.CompletedProcess(args, 0, output, b"")
+        if args[:2] == ["docker", "version"]:
+            return subprocess.CompletedProcess(
+                args, 0 if engine["answer"] else 1, engine["answer"], b""
+            )
+        return subprocess.CompletedProcess(args, 0, outputs[args[0]], b"")
 
     monkeypatch.setattr(doctor.subprocess, "run", run)
     checks = doctor.inspect_environment()
     assert all(c["status"] == "ok" for c in checks)
-    assert [c["name"] for c in checks if not c["required"]] == ["docker", "docker-compose"]
+    assert [c["name"] for c in checks if not c["required"]] == ["docker", "docker-engine"]
+    engine["answer"] = b""
+    stopped = doctor.inspect_environment()[-1]
+    assert stopped["status"] == "not running" and "Start Docker" in stopped["detail"]
 
 
 def test_unsupported_platform_is_safe(monkeypatch):
