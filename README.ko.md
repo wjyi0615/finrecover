@@ -77,8 +77,8 @@ DB가 없어도 됩니다. 저장소를 받아 `./demo/run-recovery-drill.sh`를
 
 ## 매일 자동으로 돌리기
 
-종료 코드는 0이면 복구됨, 1이면 백업이 깨짐, 2면 잘못된 입력, 3이면 판단할 수 없음입니다
-(예: 공식 이미지에 없는 확장 기능). 0이 아니면 알림을 보내면 됩니다.
+종료 코드는 0이면 복구됨, 1이면 백업이 깨졌거나 검사를 못 함(예: 파일이 없거나 Docker가 꺼져 있음),
+2면 잘못된 입력, 3이면 판단할 수 없음입니다(예: 공식 이미지에 없는 확장 기능). 0이 아니면 알림을 보내면 됩니다.
 
 **cron**, 밤 백업이 끝난 뒤:
 
@@ -159,13 +159,14 @@ finrecover restore shop --into shop_restored
 
 [Databasus](https://github.com/databasus/databasus), [BackupDrill](https://github.com/backupdrill/cli)처럼
 백업을 실제로 복구해 보는 도구가 여럿 있습니다. 이 도구들은 자기가 만든 백업을 검증합니다.
-FinRecover는 다른 도구나 단순한 스크립트가 restic에 저장한 덤프도 검증하므로, 백업 방식을 바꾸지 않고
+FinRecover는 다른 도구나 단순한 스크립트로 만든 덤프를 디스크에 있든 restic에 있든 검증하므로, 백업 방식을 바꾸지 않고
 복구 확인만 추가할 수 있습니다. 따로 띄울 서비스, 웹 UI, 에이전트가 없는 CLI 하나입니다.
 
 ## 필요한 것
 
 | 명령 | 필요한 것 |
 | --- | --- |
+| `verify --local` | Docker, `pg_restore`(custom·tar 아카이브일 때) |
 | `verify --file` | Docker, Restic, `pg_restore`(custom·tar 아카이브일 때) |
 | `backup`, `verify`, `restore` | Docker(`verify`만), Restic, PostgreSQL 클라이언트 도구 |
 | `compare` | PostgreSQL 쪽에 `psql` |
@@ -180,7 +181,7 @@ brew install restic libpq
 export PATH="$(brew --prefix libpq)/bin:$PATH"   # 이 줄을 ~/.zshrc에 추가하세요
 ```
 
-Docker Desktop이나 OrbStack처럼 로컬 소켓을 쓰는 Docker 엔진이면 됩니다. `verify --file`은 Apple Silicon Mac의
+Docker Desktop이나 OrbStack처럼 로컬 소켓을 쓰는 Docker 엔진이면 됩니다. `verify --local`과 `verify --file`은 Mac의
 OrbStack에서 실행해 봤고, CI는 Linux를 다룹니다.
 
 ## 덤으로: 두 데이터베이스 비교
