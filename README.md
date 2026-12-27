@@ -80,9 +80,9 @@ and a restore into a new database with only Docker. See the [drill](https://gith
 
 ## Run it every day
 
-FinRecover exits with 0 when the backup restores, 1 when it is broken, 2 for invalid input and 3
-when it could not be judged, for example when the official image lacks an extension. Alert on
-anything but 0.
+FinRecover exits with 0 when the backup restores, 1 when it is broken or the check could not run
+(for example, the file is missing or Docker is off), 2 for invalid input and 3 when it could not
+be judged, for example when the official image lacks an extension. Alert on anything but 0.
 
 **cron**, after the nightly backup:
 
@@ -168,14 +168,15 @@ superuser.
 Several tools now restore backups to test them, for example
 [Databasus](https://github.com/databasus/databasus) and
 [BackupDrill](https://github.com/backupdrill/cli). They verify the backups that they make
-themselves. FinRecover also verifies dumps that another tool or a plain script stored in Restic,
-so you can add a restore check without replacing your backup setup. It is a single CLI with no
+themselves. FinRecover verifies dumps that another tool or a plain script made, on disk or in
+Restic, so you can add a restore check without replacing your backup setup. It is a single CLI with no
 service, web UI or agent.
 
 ## Requirements
 
 | Command | Needs |
 | --- | --- |
+| `verify --local` | Docker, `pg_restore` (for custom and tar archives) |
 | `verify --file` | Docker, Restic, `pg_restore` (for custom and tar archives) |
 | `backup`, `verify`, `restore` | Docker (`verify` only), Restic, PostgreSQL client tools |
 | `compare` | `psql` for a PostgreSQL side |
@@ -191,8 +192,8 @@ brew install restic libpq
 export PATH="$(brew --prefix libpq)/bin:$PATH"   # add this line to ~/.zshrc
 ```
 
-Any Docker engine with a local socket works, such as Docker Desktop or OrbStack. `verify --file`
-has been run on an Apple Silicon Mac with OrbStack; CI covers Linux.
+Any Docker engine with a local socket works, such as Docker Desktop or OrbStack. `verify --local`
+and `verify --file` have been run on a Mac with OrbStack; CI covers Linux.
 
 ## Also: compare two databases
 

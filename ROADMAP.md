@@ -1,8 +1,8 @@
 # Roadmap
 
 The latest release is on [PyPI](https://pypi.org/project/finrecover/). Its goal: prove that
-PostgreSQL backups in Restic restore, including backups that another tool made, and bring them
-back when needed.
+PostgreSQL backups restore, on disk or in Restic, including backups that another tool made, and
+bring them back when needed.
 
 | Step | Status |
 | --- | --- |
