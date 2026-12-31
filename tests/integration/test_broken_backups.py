@@ -157,3 +157,27 @@ def test_table_emptied_before_the_backup_is_not_noticed(database):  # noqa: F811
     report = safe_result(execute(args, source, root, timeout=300), source)
     assert report["result"]["outcome"] == "RESTORABLE"
     assert report["result"]["rows"] == 17000
+
+
+def test_track_notices_what_one_check_cannot(database):  # noqa: F811
+    create, (root, _, cli, _) = database
+    source = create()
+    sql(source, root, SHOP)
+
+    def check(name, *options, expected=0):
+        (root / name).write_bytes(execute(["pg_dump", "-Fc", *options], source, root))
+        args = [*cli, "verify", "--local", name, "--track", "shop"]
+        args += ["--state-dir", str(root / "state"), "--json"]
+        return safe_result(execute(args, source, root, expected=expected, timeout=300), source)
+
+    # Daily dumps often have a new name each day; the track name joins them.
+    assert check("day1.dump")["result"]["track"]["previous"] is None
+    assert check("day2.dump")["result"]["track"]["drops"] == []
+    left_out = check("day3.dump", "--exclude-table=payments", expected=4)["result"]
+    assert left_out["outcome"] == "SHRUNK"
+    assert left_out["track"]["drops"] == [
+        "table public.payments: no data in the dump, had 15,000 rows"
+    ]
+    sql(source, root, "DELETE FROM orders")
+    emptied = check("day4.dump", expected=4)["result"]
+    assert emptied["track"]["drops"] == ["table public.orders: 20,000 -> 0 rows (-100.0%)"]

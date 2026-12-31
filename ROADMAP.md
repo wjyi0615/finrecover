@@ -13,6 +13,7 @@ bring them back when needed.
 | `verify --file` for dumps made by other tools ([ADR 0012](docs/decisions/0012-verify-existing-backups.md)) | Done |
 | Publish to PyPI | Done |
 | `verify --local` for dump files on disk ([ADR 0013](docs/decisions/0013-verify-local-dumps.md)) | Done |
+| `verify --track` to notice data lost since the last dump ([ADR 0014](docs/decisions/0014-track-row-counts.md)) | Done, not released |
 
 Feedback from the first users decides what comes next. Overwriting an existing database will not
 be added.

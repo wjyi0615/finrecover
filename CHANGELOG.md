@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `verify --track NAME`, with `--local` or `--file`, compares a dump with the last accepted one.
+  When a table has no data any more or lost more than 20% of its rows, the outcome is `SHRUNK` and
+  the exit code 4. `--max-drop`, `--ignore-table` and `--accept` adjust it
+  ([ADR 0014](docs/decisions/0014-track-row-counts.md)). Without `--track` nothing changes.
+
 ## 0.2.0
 
 - `verify --local PATH` checks a pg_dump file on this machine. It needs neither Restic nor a

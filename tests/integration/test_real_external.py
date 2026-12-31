@@ -108,3 +108,18 @@ def test_local_dump_restores_without_restic(source, options):
     dump.write_bytes(before[: len(before) * 2 // 3])
     report = safe_result(execute([*args, "--json"], bare, root, expected=1, timeout=300), env)
     assert report["result"]["outcome"] == "FAILED"
+
+
+def test_track_follows_the_newest_snapshot(source):
+    env, setup_ = source
+    root = setup_[0]
+    stdin_backup(env, root, execute(["pg_dump", "-Fc"], env, root), "shop.dump")
+    first = verify_file(setup_, env, "/shop.dump", 0, "--track", "shop")["result"]
+    assert first["track"]["previous"] is None
+    dump = execute(["pg_dump", "-Fc", "--exclude-table-data=*.*"], env, root)
+    stdin_backup(env, root, dump, "shop.dump")
+    # No table data at all is not judged, and must not replace the saved counts.
+    verify_file(setup_, env, "/shop.dump", 3, "--track", "shop")
+    stdin_backup(env, root, execute(["pg_dump", "-Fc"], env, root), "shop.dump")
+    again = verify_file(setup_, env, "/shop.dump", 0, "--track", "shop")["result"]
+    assert again["track"]["previous"] == first["snapshot_time"]

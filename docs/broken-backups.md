@@ -32,9 +32,13 @@ These files are complete. They hold the wrong data.
 | A table left out with `--exclude-table` | success | `RESTORABLE` |
 | A table emptied before the backup | success | `RESTORABLE` |
 
+With `--track`, FinRecover also compares a dump with the last accepted one. After one check of a
+good dump, the table left out and the emptied table are both `SHRUNK`. The single removed row and
+the changed value are still not noticed: the default limit is 20% of a table.
+
 `finrecover backup` records row counts and contents when the backup is made, so `verify SERVICE`
 notices a row or value that changed in the stored backup later. Nothing here notices data that was
-already gone from the source.
+already gone from the source at the first check.
 
 An intact `--inserts` dump is also `UNSUPPORTED`: FinRecover cannot count its rows yet.
 

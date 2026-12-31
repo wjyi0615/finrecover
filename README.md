@@ -82,7 +82,8 @@ and a restore into a new database with only Docker. See the [drill](https://gith
 
 FinRecover exits with 0 when the backup restores, 1 when it is broken or the check could not run
 (for example, the file is missing or Docker is off), 2 for invalid input and 3 when it could not
-be judged, for example when the official image lacks an extension. Alert on anything but 0.
+be judged, for example when the official image lacks an extension. With `--track` it exits with 4
+when the backup restores but lost data since the last one. Alert on anything but 0.
 
 **cron**, after the nightly backup:
 
@@ -119,6 +120,41 @@ jobs:
 `postgresql-client` is version 16, so for dumps from PostgreSQL 17 or later, install the newer
 client from the [PostgreSQL apt repository](https://www.postgresql.org/download/linux/ubuntu/).
 
+## Notice when a backup lost data
+
+A dump that skipped a table, or was made after someone emptied one, still restores. Add
+`--track` with a name of your choice, and FinRecover compares each dump with the last one it
+accepted under that name:
+
+```sh
+finrecover verify --local ./shop-2026-12-31.dump --track shop
+```
+
+```text
+./shop-2026-12-31.dump  2026-12-31T04:30:02+09:00
+
+Read local file          PASS   custom dump
+Restore in container     PASS   PostgreSQL 16, 0.4s
+Compare with dump        PASS   2 tables, 2,300 rows
+Compare with last dump   FAIL   2026-12-30T04:30:02+09:00
+  - table public.orders: 20,000 -> 300 rows (-98.5%)
+  - table public.payments: no data in the dump, had 15,000 rows
+
+SHRUNK
+The dump restores completely, but holds less data than the last accepted one. If that is intended, run once with --accept.
+```
+
+- The first run has nothing to compare with. It says so and saves the row counts.
+- A table may lose up to 20% of its rows. Change that with `--max-drop PERCENT`.
+- `--ignore-table 'public.sessions'` skips a table that shrinks normally. Patterns such as
+  `'public.events_*'` work, and the option can be repeated.
+- The alert repeats on every run until the data is back or you run once with `--accept`.
+- Table names and row counts are kept in `~/.local/state/finrecover`, or in `--state-dir`. A CI
+  runner that starts empty must save and restore that directory, or every run is a first run.
+
+It does not notice data that was missing at the first run, changed values, or a slow loss that
+stays under the limit each time.
+
 ## What `RESTORABLE` proves, and what it does not
 
 `RESTORABLE` means PostgreSQL restored the whole dump without an error, and each table holds as
@@ -126,7 +162,8 @@ many rows as the dump's `COPY` data. A truncated dump fails. Row contents are no
 one. A dump without any table data is `UNSUPPORTED`.
 
 It cannot tell whether the dump matched your database when it was taken. A dump from the wrong
-database, or one that silently skipped a schema, still restores. For a stricter check, let
+database, or one that silently skipped a schema, still restores. `--track` notices when a later
+dump holds less than an earlier one. For a stricter check, let
 FinRecover take the backup. It then records each table's row count and contents from the same
 database snapshot as the dump, and `verify` compares the restored data with that record:
 
@@ -231,6 +268,7 @@ Row counts match here, so counting alone would have missed all three differences
 
 - [Verify in a disposable container](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/0010-disposable-verify.md): the tool creates its own target, so it cannot write to yours.
 - [Verify backups another tool made](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/0012-verify-existing-backups.md): read-only Restic access, and a separate `RESTORABLE` outcome because the source was never seen.
+- [Compare with the last accepted dump](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/0014-track-row-counts.md): a loss keeps alerting until someone accepts it.
 - [Restore only into a new database](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/0011-restore-into-new-database.md): the server itself refuses a name that is taken.
 - [Stage the dump before upload](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/0003-backup-boundary.md): costs disk space and a hash pass, but proves `pg_dump` succeeded first.
 - [One conditional update per job record](https://github.com/wjyi0615/finrecover/blob/main/docs/decisions/0005-local-job-history.md): two finishers cannot both claim a job.
