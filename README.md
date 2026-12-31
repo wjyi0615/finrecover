@@ -209,6 +209,12 @@ themselves. FinRecover verifies dumps that another tool or a plain script made, 
 Restic, so you can add a restore check without replacing your backup setup. It is a single CLI with no
 service, web UI or agent.
 
+[restore-drill](https://hub.docker.com/r/mrvi0/restore-drill) and
+[restoredrill](https://github.com/ahmadpiran/restoredrill) also test existing dumps, from disk or
+S3, and can check how fresh the data is or run your own SQL. FinRecover does neither. It reads
+Restic repositories and compares each table's rows with the dump itself and, with `--track`, with
+the last accepted dump.
+
 ## Requirements
 
 | Command | Needs |

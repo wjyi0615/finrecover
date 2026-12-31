@@ -196,6 +196,11 @@ finrecover restore shop --into shop_restored
 FinRecover는 다른 도구나 단순한 스크립트로 만든 덤프를 디스크에 있든 restic에 있든 검증하므로, 백업 방식을 바꾸지 않고
 복구 확인만 추가할 수 있습니다. 따로 띄울 서비스, 웹 UI, 에이전트가 없는 CLI 하나입니다.
 
+[restore-drill](https://hub.docker.com/r/mrvi0/restore-drill)과
+[restoredrill](https://github.com/ahmadpiran/restoredrill)도 디스크나 S3에 이미 있는 덤프를 복구해 봅니다. 데이터가
+얼마나 최신인지 확인하거나 직접 쓴 SQL을 돌릴 수도 있는데, FinRecover에는 없는 기능입니다. FinRecover는 restic
+저장소를 읽고, 테이블별 행 수를 덤프 자체와 비교하며, `--track`을 쓰면 마지막으로 통과한 덤프와도 비교합니다.
+
 ## 필요한 것
 
 | 명령 | 필요한 것 |

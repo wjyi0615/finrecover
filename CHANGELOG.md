@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - `verify --track NAME`, with `--local` or `--file`, compares a dump with the last accepted one.
   When a table has no data any more or lost more than 20% of its rows, the outcome is `SHRUNK` and
