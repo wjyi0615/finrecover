@@ -78,7 +78,8 @@ DB가 없어도 됩니다. 저장소를 받아 `./demo/run-recovery-drill.sh`를
 ## 매일 자동으로 돌리기
 
 종료 코드는 0이면 복구됨, 1이면 백업이 깨졌거나 검사를 못 함(예: 파일이 없거나 Docker가 꺼져 있음),
-2면 잘못된 입력, 3이면 판단할 수 없음입니다(예: 공식 이미지에 없는 확장 기능). 0이 아니면 알림을 보내면 됩니다.
+2면 잘못된 입력, 3이면 판단할 수 없음입니다(예: 공식 이미지에 없는 확장 기능). `--track`을 쓰면
+복구는 되지만 지난번보다 데이터가 줄었을 때 4입니다. 0이 아니면 알림을 보내면 됩니다.
 
 **cron**, 밤 백업이 끝난 뒤:
 
@@ -114,6 +115,39 @@ jobs:
 `postgresql-client`는 16이므로, PostgreSQL 17 이상에서 만든 덤프라면
 [PostgreSQL apt 저장소](https://www.postgresql.org/download/linux/ubuntu/)에서 새 클라이언트를 설치하세요.
 
+## 백업에서 데이터가 사라지면 알아채기
+
+테이블 하나를 빠뜨린 덤프나, 누군가 테이블을 비운 뒤에 받은 덤프도 복구는 됩니다. `--track`에 원하는
+이름을 주면, 그 이름으로 마지막에 통과한 덤프와 이번 덤프를 비교합니다.
+
+```sh
+finrecover verify --local ./shop-2026-12-31.dump --track shop
+```
+
+```text
+./shop-2026-12-31.dump  2026-12-31T04:30:02+09:00
+
+Read local file          PASS   custom dump
+Restore in container     PASS   PostgreSQL 16, 0.4s
+Compare with dump        PASS   2 tables, 2,300 rows
+Compare with last dump   FAIL   2026-12-30T04:30:02+09:00
+  - table public.orders: 20,000 -> 300 rows (-98.5%)
+  - table public.payments: no data in the dump, had 15,000 rows
+
+SHRUNK
+The dump restores completely, but holds less data than the last accepted one. If that is intended, run once with --accept.
+```
+
+- 첫 실행에는 비교할 대상이 없습니다. 그렇다고 알려 주고 행 수를 저장합니다.
+- 테이블마다 행이 20%까지 줄어드는 것은 허용합니다. `--max-drop PERCENT`로 바꿀 수 있습니다.
+- 원래 자주 줄어드는 테이블은 `--ignore-table 'public.sessions'`로 뺍니다. `'public.events_*'` 같은
+  패턴도 되고, 여러 번 쓸 수 있습니다.
+- 데이터가 돌아오거나 `--accept`로 한 번 실행할 때까지 매번 알립니다.
+- 테이블 이름과 행 수를 `~/.local/state/finrecover`나 `--state-dir`에 저장합니다. 매번 빈 상태로 시작하는
+  CI 러너에서는 이 디렉터리를 저장했다가 되살려야 합니다. 그러지 않으면 매번 첫 실행이 됩니다.
+
+첫 실행 때 이미 없던 데이터, 바뀐 값, 매번 허용치 안에서 조금씩 줄어드는 손실은 못 잡습니다.
+
 ## `RESTORABLE`이 증명하는 것과 못 하는 것
 
 `RESTORABLE`은 PostgreSQL이 덤프 전체를 오류 없이 복구했고, 각 테이블의 행 수가 덤프의 `COPY` 데이터와
@@ -121,7 +155,7 @@ jobs:
 테이블 데이터가 없는 덤프는 `UNSUPPORTED`입니다.
 
 덤프를 받을 때 원본 DB와 같았는지는 알 수 없습니다. 엉뚱한 DB에서 받았거나 스키마 하나를 조용히
-빠뜨린 덤프도 복구는 됩니다. 더 엄격하게 확인하려면 FinRecover로 백업하세요. 덤프와 같은 DB 스냅샷에서
+빠뜨린 덤프도 복구는 됩니다. `--track`은 나중 덤프가 이전 덤프보다 줄어들면 알아챕니다. 더 엄격하게 확인하려면 FinRecover로 백업하세요. 덤프와 같은 DB 스냅샷에서
 테이블별 행 수와 내용을 기록하고, `verify`가 복구된 데이터를 그 기록과 비교합니다.
 
 ```sh
@@ -218,6 +252,7 @@ DIFFERENT (2 of 2 tables)
 
 - [일회용 컨테이너에서 검증](docs/decisions/0010-disposable-verify.md): 도구가 대상을 직접 만들기 때문에 사용자의 DB에 쓸 수 없습니다.
 - [다른 도구가 만든 백업 검증](docs/decisions/0012-verify-existing-backups.md): restic은 읽기 전용으로 쓰고, 원본을 보지 못했으므로 결과를 `RESTORABLE`로 따로 둡니다.
+- [마지막으로 통과한 덤프와 비교](docs/decisions/0014-track-row-counts.md): 누군가 받아들일 때까지 손실을 계속 알립니다.
 - [새 DB로만 복구](docs/decisions/0011-restore-into-new-database.md): 이미 있는 이름은 서버가 거부합니다.
 - [업로드 전에 덤프를 저장](docs/decisions/0003-backup-boundary.md): 디스크와 해시 계산이 더 들지만, `pg_dump`가 성공했는지 먼저 확인합니다.
 - [작업 기록마다 조건부 업데이트 하나](docs/decisions/0005-local-job-history.md): 두 작업이 같은 기록을 동시에 끝낼 수 없습니다.

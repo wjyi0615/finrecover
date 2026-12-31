@@ -407,6 +407,34 @@ def verify(
     tag: Annotated[
         str | None, typer.Option(help="With --file: only snapshots with this tag.")
     ] = None,
+    track: Annotated[
+        str | None,
+        typer.Option(
+            metavar="NAME",
+            help="With --local or --file: remember row counts under this name and exit 4 when a "
+            "later dump lost a table or many rows. Use the same name for every run.",
+        ),
+    ] = None,
+    max_drop: Annotated[
+        float | None,
+        typer.Option(
+            metavar="PERCENT",
+            help="With --track: how far a table may shrink since the last accepted dump. "
+            "Default: 20.",
+        ),
+    ] = None,
+    ignore_table: Annotated[
+        list[str] | None,
+        typer.Option(
+            metavar="PATTERN",
+            help="With --track: a table that may shrink or disappear, e.g. 'public.sessions' or "
+            "'public.events_*'. Repeatable.",
+        ),
+    ] = None,
+    accept: Annotated[
+        bool,
+        typer.Option("--accept", help="With --track: take this dump as the new reference."),
+    ] = False,
     snapshot: Annotated[
         str | None, typer.Option(help="Snapshot ID or unique prefix. Default: the newest.")
     ] = None,
@@ -424,19 +452,30 @@ def verify(
     Never connects to the source database or any existing server. Requires Docker.
     May download the official postgres image. With --file, Restic is used read-only.
     With --local, a dump file on this machine is checked and Restic is not used.
+    With --track, the dump is also compared with the last accepted one of that name.
     """
+    if track is None and (max_drop is not None or ignore_table or accept):
+        message = "--max-drop, --ignore-table and --accept apply only with --track."
+        report("verify", False, [message], as_json)
+        raise typer.Exit(2)
+    if track is not None and local is None and file is None:
+        report("verify", False, ["--track applies only with --local or --file."], as_json)
+        raise typer.Exit(2)
+    tracking = None if track is None else (track, max_drop, ignore_table, accept)
     if local is not None:
         if any(value is not None for value in (service, file, host, tag, snapshot)):
             message = "--local takes no SERVICE, --file, --host, --tag or --snapshot."
             report("verify", False, [message], as_json)
             raise typer.Exit(2)
-        execute_external(local, None, None, None, state_dir, timeout, as_json, local=True)
+        execute_external(
+            local, None, None, None, state_dir, timeout, as_json, local=True, tracking=tracking
+        )
         return
     if file is not None:
         if service is not None:
             report("verify", False, ["Give either SERVICE or --file, not both."], as_json)
             raise typer.Exit(2)
-        execute_external(file, snapshot, host, tag, state_dir, timeout, as_json)
+        execute_external(file, snapshot, host, tag, state_dir, timeout, as_json, tracking=tracking)
         return
     if service is None or host is not None or tag is not None:
         message = "Give a SERVICE, or --local or --file for a backup made by another tool."
@@ -449,12 +488,15 @@ def verify(
     )
 
 
-def execute_external(file, snapshot, host, tag, state_dir, timeout, as_json, local=False) -> None:
+def execute_external(
+    file, snapshot, host, tag, state_dir, timeout, as_json, local=False, tracking=None
+) -> None:
     import math
     import signal
 
     from finrecover.external import RESTORABLE, verify_external, verify_local
     from finrecover.process import OperationError
+    from finrecover.track import DEFAULT_MAX_DROP, SHRUNK, Track
 
     def interrupt(signum, frame):
         raise KeyboardInterrupt
@@ -464,17 +506,22 @@ def execute_external(file, snapshot, host, tag, state_dir, timeout, as_json, loc
         if not math.isfinite(timeout):
             raise ConfigError(["Timeout must be a finite number of seconds."])
         state = controller_state(state_dir)
+        track = None
+        if tracking:
+            name, max_drop, ignore, accept = tracking
+            limit = DEFAULT_MAX_DROP if max_drop is None else max_drop
+            track = Track(name, limit, tuple(ignore or ()), accept)
         if local:
-            result = verify_local(file, state, timeout)
+            result = verify_local(file, state, timeout, track)
         else:
-            result = verify_external(file, state, timeout, snapshot, host, tag)
+            result = verify_external(file, state, timeout, snapshot, host, tag, track)
         ok = result["outcome"] == RESTORABLE
         if as_json:
             typer.echo(json.dumps({"command": "verify", "ok": ok, "result": result}))
         else:
             show_external(result)
         if not ok:
-            raise typer.Exit(3 if result["outcome"] == "UNSUPPORTED" else 1)
+            raise typer.Exit({"UNSUPPORTED": 3, SHRUNK: 4}.get(result["outcome"], 1))
     except ConfigError as exc:
         report("verify", False, exc.messages, as_json)
         raise typer.Exit(2) from None
@@ -511,7 +558,7 @@ def show_external(result: dict) -> None:
     if "restore_seconds" in result:
         major, seconds = result["postgres_major"], result["restore_seconds"]
         step("Restore in container", "PASS", f"PostgreSQL {major}, {seconds:.1f}s")
-        if outcome == "RESTORABLE":
+        if outcome in ("RESTORABLE", "SHRUNK"):
             detail = f"{result['tables']} tables, {result['rows']:,} rows"
             step("Compare with dump", "PASS", detail)
         else:
@@ -522,6 +569,16 @@ def show_external(result: dict) -> None:
         step("Restore in container", "FAIL" if outcome == "FAILED" else "SKIP")
     for difference in result["differences"]:
         typer.echo(f"  - {difference}")
+    if "track" in result:
+        track = result["track"]
+        if track["previous"] is None:
+            detail = f"not compared; row counts saved as '{track['name']}'"
+            step("Compare with last dump", "SKIP", detail)
+        else:
+            status = "FAIL" if track["drops"] else "PASS"
+            step("Compare with last dump", status, track["previous"])
+        for drop in track["drops"]:
+            typer.echo(f"  - {drop}")
     typer.echo(f"\n{outcome}")
     typer.echo(result["message"])
 

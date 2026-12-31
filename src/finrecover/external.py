@@ -30,6 +30,7 @@ from finrecover.fingerprint import capture
 from finrecover.process import OperationError, ToolTimeout, run_tool
 from finrecover.recheck import FAILED, MAX_DIFFERENCES, UNSUPPORTED, read_contents
 from finrecover.sandbox import sandbox
+from finrecover.track import SHRUNK, Track, find_drops, load, save
 
 RESTORABLE = "RESTORABLE"
 
@@ -437,10 +438,13 @@ def verify_external(
     snapshot: str | None = None,
     host: str | None = None,
     tag: str | None = None,
+    track: Track | None = None,
 ) -> dict:
     """Restore one dump file from a Restic snapshot into a new disposable container."""
     if not path.startswith("/") or "\0" in path:
         raise ConfigError(["--file must be the absolute path of the file inside the snapshot."])
+    if track and snapshot:
+        raise ConfigError(["--track follows the newest snapshot; do not give --snapshot."])
     state = state.absolute()
     with (
         service_lock(state, "_external", "recovery") as (directory, lock_fd),
@@ -453,11 +457,16 @@ def verify_external(
             run_tool(restic("snapshots", *filters), env, work, timeout, "snapshot list", lock_fd)
         )
         result = {**choose_snapshot(records, snapshot, path), "file": path, "differences": []}
+        previous = load(directory, track, result["snapshot_time"]) if track else None
         dump = download(env, work, timeout, lock_fd, result["snapshot_id"], path)
-        return _verify_dump(directory, work, dump, timeout, lock_fd, result)
+        result = _verify_dump(directory, work, dump, timeout, lock_fd, result)
+        counts = result.pop("counts", None)
+        if track and result["outcome"] == RESTORABLE:
+            return _follow(directory, track, previous, counts, result)
+        return result
 
 
-def verify_local(path: str, state: Path, timeout: float) -> dict:
+def verify_local(path: str, state: Path, timeout: float, track: Track | None = None) -> dict:
     """Restore one local dump file into a new disposable container. Restic is not used."""
     if not path or "\0" in path:
         raise ConfigError(["--local must be the path of a dump file."])
@@ -469,7 +478,32 @@ def verify_local(path: str, state: Path, timeout: float) -> dict:
         work = Path(temporary)
         dump, modified = copy_local(Path(path), work)
         result = {"file": path, "modified": modified, "differences": []}
-        return _verify_dump(directory, work, dump, timeout, lock_fd, result)
+        previous = load(directory, track, modified) if track else None
+        result = _verify_dump(directory, work, dump, timeout, lock_fd, result)
+        counts = result.pop("counts", None)
+        if track and result["outcome"] == RESTORABLE:
+            return _follow(directory, track, previous, counts, result)
+        return result
+
+
+def _follow(directory, track: Track, previous, counts: dict[str, int], result: dict) -> dict:
+    """Compare a dump that restored with the last accepted one, and accept it if it held up."""
+    dump_time = result.get("snapshot_time") or result["modified"]
+    drops = find_drops(track, previous["tables"], counts) if previous else []
+    result["track"] = {
+        "name": track.name,
+        "previous": previous["dump_time"] if previous else None,
+        "drops": drops,
+    }
+    if drops:
+        # The earlier counts stay, so every later run reports this until someone accepts it.
+        reason = (
+            "The dump restores completely, but holds less data than the last accepted one. "
+            "If that is intended, run once with --accept."
+        )
+        return {**result, "outcome": SHRUNK, "message": reason}
+    save(directory, track, dump_time, counts)
+    return result
 
 
 def _verify_dump(directory, work, dump, timeout, lock_fd, result) -> dict:
@@ -593,6 +627,7 @@ def _restore(directory, work, dump, kind, contents, timeout, lock_fd, result) ->
         "outcome": RESTORABLE,
         "tables": len(contents["counts"]),
         "rows": sum(contents["counts"].values()),
+        "counts": {".".join(key): rows for key, rows in contents["counts"].items()},
         "message": (
             "Every table holds as many rows as the dump. FinRecover did not see the source "
             "database, so changes made before the dump cannot be detected."
